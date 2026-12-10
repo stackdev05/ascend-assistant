@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import threading
+from pathlib import Path
 
 from . import __version__
 
@@ -32,6 +33,9 @@ def _install_excepthooks() -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="interview-assistant")
     ap.add_argument("--debug", action="store_true", help="verbose logging")
+    ap.add_argument("--self-test", action="store_true",
+                    help="check that everything needed loads and works, then exit (0 = pass)")
+    ap.add_argument("--report", type=Path, help="with --self-test: also write the result here")
     args = ap.parse_args(argv)
 
     from .config import paths
@@ -41,6 +45,11 @@ def main(argv: list[str] | None = None) -> int:
     _install_excepthooks()
     log = logging.getLogger("main")
     log.info("Interview Assistant %s starting (log: %s)", __version__, log_file)
+
+    if args.self_test:
+        from . import selftest
+
+        return selftest.run(args.report)
 
     from PySide6.QtWidgets import QApplication
 
@@ -53,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
     QApplication.setApplicationDisplayName(APP_DISPLAY_NAME)
     QApplication.setApplicationVersion(__version__)
     qapp = QApplication(sys.argv[:1])
+    from PySide6.QtGui import QIcon
+
+    qapp.setWindowIcon(QIcon(str(Path(__file__).with_name("assets") / "app.ico")))
 
     guard = SingleInstance()
     if not guard.try_become_primary():

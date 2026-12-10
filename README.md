@@ -4,6 +4,41 @@ A lightweight Windows 11 desktop app for interview practice. It transcribes your
 
 Audio is processed on your machine and never saved. The transcript lives in memory only. If you transcribe a call, tell the other participants where local law requires it.
 
+## Install
+
+1. Unzip `InterviewAssistant-<version>-win64.zip` to a folder you can write to, such as `%LOCALAPPDATA%\Programs\InterviewAssistant`.
+2. Run `InterviewAssistant.exe`. The build is not code-signed, so Windows SmartScreen may warn on first start: click **More info → Run anyway**.
+3. On first start the speech model downloads once (about 480 MB for `small.en`, 145 MB for `base.en`). The status shows the progress.
+4. Open **⚙ Settings**, paste your DeepSeek API key and click **Test Connection**. The key is stored in Windows Credential Manager, never in a file.
+
+The status turns green **Listening** only when the model is ready, both audio streams are delivering sound, and an API key is set.
+
+Nothing else needs installing: the Visual C++ runtime and all libraries are inside the folder.
+
+## Use
+
+| Hotkey (works from any app) | Action |
+|---|---|
+| Ctrl+Shift+A | Suggest an answer to the latest question |
+| Ctrl+Shift+R | Suggest a different answer |
+| Ctrl+Shift+X | Clear the answer |
+| Ctrl+Shift+S | Pause / resume listening |
+| Ctrl+Shift+H | Hide / show the window (listening continues) |
+
+Change them in **Settings → Hotkeys**; a combination another app already uses is marked red.
+
+- **⤡ Compact** (top right) switches to a small window that stays on top of other apps. It shows the answer and the last few transcript lines. Drag it by its header, resize it from the bottom-right corner, and set its opacity in **Settings → Display**. Each mode remembers its own size and position.
+- Pick the microphone and the call audio device in **Settings → Audio**. "Call audio" is the speakers or headset the call plays through.
+- Use headphones during calls. Without them the mic also hears the interviewer from your speakers; the app drops those echo lines, but headphones are more reliable.
+- If lines appear too slowly, choose `base.en` in **Settings → Transcription** (about 3× faster, a little less accurate), or shorten the end-of-sentence pause.
+
+## Troubleshooting
+
+- **Self-test:** run `InterviewAssistant.exe --self-test --report result.txt`. It checks Qt, Credential Manager, the speech models, both audio streams and the DeepSeek client, then writes `result.txt` (exit code 0 = pass). It never includes your key, transcript or audio.
+- **Logs:** `%LOCALAPPDATA%\InterviewAssistant\logs\app.log` (also linked in Settings → About). Logs contain timings and status changes, never transcript or answer text.
+- **The mic only records silence:** check that **Settings → Privacy & security → Microphone → Let desktop apps access your microphone** is on.
+- **Settings file:** `%APPDATA%\InterviewAssistant\settings.json`. Delete it to return to defaults (your API key stays in Credential Manager).
+
 ## Development setup
 
 Requirements: Windows 11, Python 3.12 x64, the Visual C++ 2015+ x64 runtime.
@@ -13,10 +48,27 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python -m pip install -U pip wheel
 .\.venv\Scripts\python -m pip install -e .[dev]
 .\.venv\Scripts\python scripts\env_check.py
+.\.venv\Scripts\python -m interview_assistant          # run from source
+.\.venv\Scripts\python -m pytest                       # tests
 ```
 
-`env_check.py` lists your audio devices and records a few seconds from the mic and the call audio. It also downloads the Whisper `small.en` model (about 480 MB, cached under `%LOCALAPPDATA%\InterviewAssistant\models`) and measures how fast it runs. To also test the DeepSeek API, set `DEEPSEEK_API_KEY` in your environment first.
+`env_check.py` lists your audio devices and records a few seconds from the mic and the call audio. It also downloads the Whisper `small.en` model (cached under `%LOCALAPPDATA%\InterviewAssistant\models`) and measures how fast it runs. To also test the DeepSeek API, set `DEEPSEEK_API_KEY` in your environment first.
 
-If the mic only records silence, check that **Settings → Privacy & security → Microphone → Let desktop apps access your microphone** is on.
+## Build the exe
 
-Use headphones during calls. Without them the mic picks up the interviewer's voice from your speakers.
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+```
+
+This runs PyInstaller with `packaging\interview_assistant.spec`, then runs the new exe with `--self-test`, and zips the folder. It produces:
+
+- `dist\InterviewAssistant\InterviewAssistant.exe` (one-folder build, about 310 MB)
+- `dist\InterviewAssistant-<version>-win64.zip` (about 125 MB)
+
+Options:
+
+- `-BundleModel` copies the models already downloaded on this PC into `dist\InterviewAssistant\models`, for an offline build that needs no download on first start. The exe uses that folder whenever it exists.
+- `-NoZip` skips the zip.
+- `-SkipSelfTest` skips the self-test, for example on a build machine without audio devices.
+
+The app icon is generated by `packaging\make_icon.py`.
