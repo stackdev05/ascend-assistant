@@ -22,6 +22,8 @@ def test_missing_file_gives_defaults(tmp_path):
 def test_roundtrip(tmp_path):
     p = tmp_path / "s.json"
     s = sm.Settings()
+    s.llm.prompts = [*sm.default_prompts(), {"name": "Brief", "text": "Be brief."}]
+    s.llm.current_prompt = "Brief"
     s.llm.system_prompt = "Be brief."
     s.display.opacity = 0.75
     s.display.compact_mode = True

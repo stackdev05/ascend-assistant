@@ -15,7 +15,7 @@ import threading
 from html import escape
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -57,7 +58,16 @@ from ..config.defaults import (
     HOTKEY_LABELS,
     KNOWN_LLM_MODELS,
 )
-from ..config.settings import LlmSettings, Settings
+from ..config.settings import (
+    DEFAULT_PROMPT_NAME,
+    LlmSettings,
+    Settings,
+    clean_prompt_name,
+    default_prompts,
+    find_prompt,
+    normalize_prompts,
+    unique_prompt_name,
+)
 from ..core import hotkeys as hk
 from ..core.health import Status
 from ..core.library import Entry, InterviewLibrary, LibraryError
@@ -77,6 +87,7 @@ TOP_UP_URL = "https://platform.deepseek.com/top_up"
 PANEL_DEFAULT = (880, 600)
 PANEL_MIN = (760, 500)
 FOOTER_BUTTON = (100, 34)
+SECTION_RENAMES = {"System Prompt": "Prompts"}  # remembered last page from older versions
 
 
 def form_grid() -> QGridLayout:
@@ -94,6 +105,7 @@ class Section(QWidget):
     icon = "settings"
     expanding = False  # True: the section fills the page height (e.g. a text editor)
     resettable = True  # False: nothing to reset (the footer's Reset Section is disabled)
+    reset_hint = "Restore the defaults of the section shown"  # Reset Section's tooltip
     problems_changed = Signal(bool)  # True = the section has an error the user must fix
 
     def load(self, settings: Settings) -> None: ...
@@ -106,6 +118,7 @@ class Section(QWidget):
 class ApiSection(Section):
     title = "API"
     icon = "key-round"
+    reset_hint = "Restore the defaults of the section shown (the API key is kept)"
     _tested = Signal(object)  # (ok, message, models) from the test thread
     _balance_ready = Signal(object)  # (key, Balance | None, error message | None)
 
@@ -358,33 +371,289 @@ class ApiSection(Section):
 
 
 class PromptSection(Section):
-    title = "System Prompt"
+    """Saved system prompts. The selected one is edited on the right; one is current (sent).
+
+    Works on the panel's copy like every section: Save/Apply keep the changes, Cancel
+    discards them (including new, renamed and deleted prompts).
+    """
+
+    title = "Prompts"
     icon = "message-square-text"
     expanding = True
+    reset_hint = "Restore the Default prompt's text and make it current (other prompts are kept)"
+    LIST_WIDTH = 200
 
     def __init__(self) -> None:
         super().__init__()
+        self._prompts: list[dict] = []
+        self._current = ""
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
         hint = QLabel("Instructions sent to DeepSeek with every request, before the transcript. "
-                      "Add your background (role, projects, résumé highlights) here for more "
-                      "personal suggestions.")
+                      "Keep one per role or company (your background, projects, résumé "
+                      "highlights) and choose which one is current.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
-        self.editor = QPlainTextEdit()
-        self.editor.setMinimumHeight(260)  # grows with the window; Reset Section restores it
         lay.addWidget(hint)
-        lay.addWidget(self.editor, 1)
 
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        left = QVBoxLayout()
+        left.setSpacing(6)
+        self.list = QListWidget()
+        self.list.setObjectName("promptList")
+        self.list.setFixedWidth(self.LIST_WIDTH)
+        self.list.setIconSize(QSize(14, 14))
+        self.list.currentRowChanged.connect(self._show_selected)
+        self.list.itemDoubleClicked.connect(self._on_double_click)
+        left.addWidget(self.list, 1)
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        self.new_btn = self._tool("plus", "New prompt", self.new_prompt)
+        self.duplicate_btn = self._tool("copy", "Duplicate", self.duplicate_selected)
+        self.rename_btn = self._tool("pencil", "Rename (F2)", self.rename_selected)
+        self.delete_btn = self._tool("trash-2", "Delete (Del)", self.delete_selected)
+        for b in (self.new_btn, self.duplicate_btn, self.rename_btn, self.delete_btn):
+            tools.addWidget(b)
+        tools.addStretch(1)
+        left.addLayout(tools)
+        body.addLayout(left)
+
+        right = QVBoxLayout()
+        right.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.name_lbl = QLabel()
+        self.name_lbl.setObjectName("panelTitle")
+        self.name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.current_btn = QPushButton(icons.icon("check"), "Set as current")
+        self.current_btn.setToolTip("Send this prompt with every request (double-click a "
+                                    "prompt in the list does the same)")
+        self.current_btn.setMinimumHeight(30)
+        self.current_btn.clicked.connect(self.set_selected_current)
+        self.current_badge = QWidget()
+        badge = QHBoxLayout(self.current_badge)
+        badge.setContentsMargins(0, 0, 0, 0)
+        badge.setSpacing(4)
+        check = QLabel()
+        pm = QPixmap(icons.pixmap("check", "accent", 32))
+        pm.setDevicePixelRatio(2.0)
+        check.setPixmap(pm)
+        badge_text = QLabel("Current")
+        badge_text.setStyleSheet(f"color: {COLORS['accent']}")
+        badge.addWidget(check)
+        badge.addWidget(badge_text)
+        self.current_badge.setToolTip("This prompt is sent with every request")
+        top.addWidget(self.name_lbl, 1)
+        top.addWidget(self.current_badge)
+        top.addWidget(self.current_btn)
+        right.addLayout(top)
+        self.editor = QPlainTextEdit()
+        self.editor.setMinimumHeight(260)  # grows with the window
+        self.editor.setPlaceholderText("Who you are and how the suggested answers should "
+                                       "sound…")
+        self.editor.textChanged.connect(self._on_text_changed)
+        right.addWidget(self.editor, 1)
+        self.info_lbl = QLabel()
+        self.info_lbl.setObjectName("muted")
+        self.info_lbl.setWordWrap(True)
+        right.addWidget(self.info_lbl)
+        body.addLayout(right, 1)
+        lay.addLayout(body, 1)
+
+        for key, slot in ((QKeySequence(Qt.Key.Key_F2), self.rename_selected),
+                          (QKeySequence(QKeySequence.StandardKey.Delete), self.delete_selected)):
+            action = QAction(self.list)
+            action.setShortcut(key)
+            action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+            action.triggered.connect(slot)
+            self.list.addAction(action)
+
+    def _tool(self, icon: str, tip: str, slot) -> QPushButton:
+        b = QPushButton(icons.icon(icon), "")
+        b.setToolTip(tip)
+        b.setAccessibleName(tip)
+        b.setFixedSize(36, 30)
+        b.setAutoDefault(False)
+        b.clicked.connect(slot)
+        return b
+
+    # --- Section API ---------------------------------------------------------------------------
     def load(self, settings: Settings) -> None:
-        self.editor.setPlainText(settings.llm.system_prompt)
+        self._prompts = [dict(p) for p in settings.llm.prompts] or default_prompts()
+        i = find_prompt(self._prompts, settings.llm.current_prompt)
+        self._current = self._prompts[max(0, i)]["name"]
+        self._refresh(max(0, i))
 
     def apply(self, settings: Settings) -> None:
-        text = self.editor.toPlainText().strip()
-        settings.llm.system_prompt = text or DEFAULT_SYSTEM_PROMPT
+        settings.llm.prompts = [{"name": p["name"], "text": p["text"].strip()}
+                                for p in self._prompts]
+        settings.llm.current_prompt = self._current
+        normalize_prompts(settings.llm)  # also sets system_prompt to the current text
 
     def reset_defaults(self) -> None:
-        self.editor.setPlainText(DEFAULT_SYSTEM_PROMPT)
+        i = find_prompt(self._prompts, DEFAULT_PROMPT_NAME)
+        if i < 0:
+            self._prompts[:0] = default_prompts()
+            i = 0
+        else:
+            self._prompts[i]["text"] = DEFAULT_SYSTEM_PROMPT
+        self._current = self._prompts[i]["name"]
+        self._refresh(i)
+
+    # --- state -----------------------------------------------------------------------------------
+    def names(self) -> list[str]:
+        return [p["name"] for p in self._prompts]
+
+    @property
+    def current_name(self) -> str:
+        return self._current
+
+    def selected_row(self) -> int:
+        row = self.list.currentRow()
+        return row if 0 <= row < len(self._prompts) else -1
+
+    def _refresh(self, select: int) -> None:
+        self.list.blockSignals(True)
+        self.list.clear()
+        blank = QPixmap(28, 28)
+        blank.fill(Qt.GlobalColor.transparent)
+        for p in self._prompts:
+            item = QListWidgetItem(p["name"])
+            item.setSizeHint(QSize(0, 28))
+            is_current = p["name"] == self._current
+            item.setIcon(icons.icon("check", "accent") if is_current else QIcon(blank))
+            font = item.font()
+            font.setBold(is_current)
+            item.setFont(font)
+            item.setToolTip(p["name"] + ("\nCurrent: sent with every request" if is_current
+                                         else "\nDouble-click to make it current"))
+            self.list.addItem(item)
+        self.list.blockSignals(False)
+        self.list.setCurrentRow(min(max(0, select), len(self._prompts) - 1))
+        self._show_selected(self.list.currentRow())
+
+    def _show_selected(self, row: int) -> None:
+        valid = 0 <= row < len(self._prompts)
+        p = self._prompts[row] if valid else {"name": "", "text": ""}
+        self.editor.blockSignals(True)
+        self.editor.setPlainText(p["text"])
+        self.editor.blockSignals(False)
+        self.editor.setEnabled(valid)
+        self.name_lbl.setText(p["name"])
+        self.name_lbl.setToolTip(p["name"])
+        is_current = valid and p["name"] == self._current
+        self.current_badge.setVisible(is_current)
+        self.current_btn.setVisible(valid and not is_current)
+        for b in (self.duplicate_btn, self.rename_btn):
+            b.setEnabled(valid)
+        self.delete_btn.setEnabled(valid and len(self._prompts) > 1)
+        self.delete_btn.setToolTip("Delete (Del)" if len(self._prompts) > 1
+                                   else "The last prompt can't be deleted")
+        self._update_info()
+
+    def _on_text_changed(self) -> None:
+        row = self.selected_row()
+        if row >= 0:
+            self._prompts[row]["text"] = self.editor.toPlainText()
+        self._update_info()
+
+    def _update_info(self) -> None:
+        row = self.selected_row()
+        if row < 0:
+            self.info_lbl.setText("")
+            return
+        text = self._prompts[row]["text"].strip()
+        if not text:
+            self.info_lbl.setText("Empty: while it is current, the built-in default "
+                                  "instructions are sent instead." if
+                                  self._prompts[row]["name"] == self._current else "Empty.")
+            return
+        tokens = max(1, round(len(text) / 4))  # ~4 characters per token for English
+        self.info_lbl.setText(f"{len(text):,} characters · about {tokens:,} tokens sent with "
+                              "every request")
+
+    # --- actions -----------------------------------------------------------------------------
+    def _ask_name(self, title: str, initial: str, own_row: int = -1) -> str | None:
+        text, ok = QInputDialog.getText(self, title, "Name:", text=initial)
+        if not ok:
+            return None
+        name = clean_prompt_name(text)
+        if not name:
+            QMessageBox.warning(self, title, "Enter a name for the prompt.")
+            return None
+        clash = find_prompt(self._prompts, name)
+        if clash >= 0 and clash != own_row:
+            QMessageBox.warning(self, title, f"A prompt named “{name}” already exists.")
+            return None
+        return name
+
+    def new_prompt(self) -> None:
+        name = self._ask_name("New prompt", unique_prompt_name(self._prompts, "New prompt"))
+        if name is None:
+            return
+        self._prompts.append({"name": name, "text": ""})
+        self._refresh(len(self._prompts) - 1)
+        self.editor.setFocus()
+
+    def duplicate_selected(self) -> None:
+        row = self.selected_row()
+        if row < 0:
+            return
+        p = self._prompts[row]
+        copy_ = {"name": unique_prompt_name(self._prompts, f"{p['name']} copy"),
+                 "text": p["text"]}
+        self._prompts.insert(row + 1, copy_)
+        self._refresh(row + 1)
+
+    def rename_selected(self) -> None:
+        row = self.selected_row()
+        if row < 0:
+            return
+        old = self._prompts[row]["name"]
+        name = self._ask_name("Rename prompt", old, own_row=row)
+        if name is None or name == old:
+            return
+        self._prompts[row]["name"] = name
+        if self._current == old:
+            self._current = name
+        self._refresh(row)
+
+    def delete_selected(self) -> None:
+        row = self.selected_row()
+        if row < 0 or len(self._prompts) <= 1:
+            return
+        name = self._prompts[row]["name"]
+        is_current = name == self._current
+        remaining = self._prompts[:row] + self._prompts[row + 1:]
+        new_row = min(row, len(remaining) - 1)  # the prompt that takes the deleted one's place
+        text = f"Delete the prompt “{name}”?"
+        if is_current:
+            text += (f"\n\nIt is the current prompt; “{remaining[new_row]['name']}” becomes "
+                     "current.")
+        text += "\n\nCancel in Settings still undoes this."
+        answer = QMessageBox.question(
+            self, "Delete prompt", text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._prompts = remaining
+        if is_current:
+            self._current = self._prompts[new_row]["name"]
+        self._refresh(new_row)
+
+    def _on_double_click(self, item: QListWidgetItem) -> None:
+        self.list.setCurrentItem(item)
+        self.set_selected_current()
+
+    def set_selected_current(self) -> None:
+        row = self.selected_row()
+        if row < 0:
+            return
+        self._current = self._prompts[row]["name"]
+        self._refresh(row)
 
 
 class AudioSection(Section):
@@ -1081,8 +1350,6 @@ class SettingsPanel(QDialog):
         footer.setContentsMargins(16, 12, 16, 14)
         footer.setSpacing(10)
         self.reset_btn = QPushButton("Reset Section")
-        self.reset_btn.setToolTip("Restore the defaults of the section shown "
-                                  "(the API key is kept)")
         self.save_btn = QPushButton("Save")
         self.save_btn.setObjectName("primary")
         self.save_btn.setDefault(True)
@@ -1096,8 +1363,7 @@ class SettingsPanel(QDialog):
             b.setAutoDefault(False)
         self.save_btn.setDefault(True)
         self.reset_btn.clicked.connect(self.reset_current_section)
-        self.nav.currentRowChanged.connect(
-            lambda _row: self.reset_btn.setEnabled(self.current_section.resettable))
+        self.nav.currentRowChanged.connect(lambda _row: self._update_reset_button())
         self.cancel_btn.clicked.connect(self.reject)
         self.apply_btn.clicked.connect(self.apply_changes)
         self.save_btn.clicked.connect(self._save)
@@ -1118,8 +1384,10 @@ class SettingsPanel(QDialog):
         lay.addLayout(footer)
 
         titles = [sec.title for sec in self.sections]
-        last = settings.window.settings_panel_section
+        last = SECTION_RENAMES.get(settings.window.settings_panel_section,
+                                   settings.window.settings_panel_section)
         self.nav.setCurrentRow(titles.index(last) if last in titles else 0)
+        self._update_reset_button()
         self.setMinimumSize(*PANEL_MIN)
         size = settings.window.settings_panel_size
         w, h = size if len(size) == 2 else PANEL_DEFAULT
@@ -1136,6 +1404,11 @@ class SettingsPanel(QDialog):
 
     def reset_current_section(self) -> None:
         self.current_section.reset_defaults()
+
+    def _update_reset_button(self) -> None:
+        sec = self.current_section
+        self.reset_btn.setEnabled(sec.resettable)
+        self.reset_btn.setToolTip(sec.reset_hint if sec.resettable else "")
 
     def _mark_problem(self, row: int, bad: bool) -> None:
         sec = self.sections[row]

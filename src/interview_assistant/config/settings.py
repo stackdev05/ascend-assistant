@@ -32,12 +32,44 @@ log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 
+DEFAULT_PROMPT_NAME = "Default"
+MIGRATED_PROMPT_NAME = "My prompt"  # a customized prompt from before prompts could be saved
+PROMPT_NAME_MAX = 60
+
+
+def default_prompts() -> list[dict]:
+    return [{"name": DEFAULT_PROMPT_NAME, "text": DEFAULT_SYSTEM_PROMPT}]
+
+
+def clean_prompt_name(name: str) -> str:
+    """One line, single spaces, at most PROMPT_NAME_MAX characters ("" if nothing is left)."""
+    return " ".join(str(name).split())[:PROMPT_NAME_MAX].strip()
+
+
+def find_prompt(prompts: list[dict], name: str) -> int:
+    """Index of the prompt with this name (case-insensitive), or -1."""
+    key = clean_prompt_name(name).casefold()
+    return next((i for i, p in enumerate(prompts) if p["name"].casefold() == key), -1)
+
+
+def unique_prompt_name(prompts: list[dict], base: str) -> str:
+    """base, or "base 2", "base 3"... whichever is free."""
+    base = clean_prompt_name(base) or "Prompt"
+    name, n = base, 1
+    while find_prompt(prompts, name) >= 0:
+        n += 1
+        suffix = f" {n}"
+        name = base[:PROMPT_NAME_MAX - len(suffix)] + suffix
+    return name
+
 
 @dataclass
 class LlmSettings:
     model: str = DEFAULT_LLM_MODEL
     base_url: str = DEEPSEEK_BASE_URL
-    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT  # the current prompt's text: what is sent
+    prompts: list[dict] = field(default_factory=default_prompts)  # saved: {"name", "text"}
+    current_prompt: str = DEFAULT_PROMPT_NAME  # name of the prompt in use
     context_minutes: int = 10  # transcript window sent with each request
     max_context_chars: int = 12_000  # ~3000 tokens hard cap
     max_tokens: int = 600
@@ -117,7 +149,26 @@ class Settings:
         s.asr.beam_size = min(5, max(1, s.asr.beam_size))
         s.asr.endpoint_silence_ms = min(2000, max(200, s.asr.endpoint_silence_ms))
         s.asr.max_utterance_s = min(25.0, max(4.0, s.asr.max_utterance_s))
+        normalize_prompts(s.llm)
         return s
+
+
+def normalize_prompts(llm: LlmSettings) -> None:
+    """Valid, uniquely named prompts; current_prompt names one; system_prompt is its text."""
+    prompts: list[dict] = []
+    for p in llm.prompts if isinstance(llm.prompts, list) else []:
+        if not isinstance(p, dict) or not isinstance(p.get("text"), str):
+            continue
+        name = clean_prompt_name(p.get("name", "")) if isinstance(p.get("name"), str) else ""
+        if name and find_prompt(prompts, name) < 0:
+            prompts.append({"name": name, "text": p["text"]})
+    if not prompts:
+        prompts = default_prompts()
+    i = find_prompt(prompts, llm.current_prompt) if isinstance(llm.current_prompt, str) else -1
+    current = prompts[max(0, i)]
+    llm.prompts = prompts
+    llm.current_prompt = current["name"]
+    llm.system_prompt = current["text"].strip() or DEFAULT_SYSTEM_PROMPT
 
 
 def _from_dict(cls: type, data: object):
@@ -154,6 +205,14 @@ def _migrate(s: Settings, raw: dict) -> None:
     display = raw.get("display") if isinstance(raw, dict) else None
     if isinstance(display, dict) and display.get("privacy_mode") is True:
         s.display.compact_mode = True  # "privacy mode" was renamed to compact mode
+    llm = raw.get("llm") if isinstance(raw, dict) else None
+    if isinstance(llm, dict) and "prompts" not in llm:
+        # Before saved prompts there was one prompt: keep a customized one as the current.
+        text = s.llm.system_prompt.strip()
+        if text and text != DEFAULT_SYSTEM_PROMPT.strip():
+            s.llm.prompts = [{"name": MIGRATED_PROMPT_NAME, "text": s.llm.system_prompt},
+                             *default_prompts()]
+            s.llm.current_prompt = MIGRATED_PROMPT_NAME
     s.schema_version = SCHEMA_VERSION
 
 

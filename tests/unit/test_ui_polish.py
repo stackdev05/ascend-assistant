@@ -135,7 +135,7 @@ def test_settings_sidebar_switches_pages_and_resets_only_current(qtbot):
     disp = panel.current_section
     assert isinstance(disp, DisplaySection)
     disp.font_size.setValue(15)
-    panel.show_section("System Prompt")
+    panel.show_section("Prompts")
     prompt = panel.current_section
     assert isinstance(prompt, PromptSection)
     assert panel.pages.currentIndex() == panel.sections.index(prompt)
@@ -146,7 +146,7 @@ def test_settings_sidebar_switches_pages_and_resets_only_current(qtbot):
     state = sm.WindowState()
     panel.resize(900, 640)
     panel.remember_view(state)
-    assert state.settings_panel_section == "System Prompt"
+    assert state.settings_panel_section == "Prompts"
     assert state.settings_panel_size == [900, 640]
 
 
@@ -269,7 +269,7 @@ def test_settings_panel_has_a_minimum_size(qtbot):
 def test_system_prompt_editor_grows_with_the_panel(qtbot):
     panel = SettingsPanel(sm.Settings())
     qtbot.addWidget(panel)
-    panel.show_section("System Prompt")
+    panel.show_section("Prompts")
     panel.show()
     panel.resize(880, 560)
     qtbot.wait(30)
@@ -499,7 +499,8 @@ def test_api_page_thinking_and_temperature(qtbot, memory_keyring):
     assert api.temperature.maximumWidth() <= 180
 
 
-@pytest.mark.parametrize("section", ["API", "Audio", "Transcription", "Hotkeys", "Display"])
+@pytest.mark.parametrize("section", ["API", "Prompts", "Audio", "Transcription", "Hotkeys",
+                                     "Display", "Usage", "Interviews"])
 def test_settings_pages_fit_the_minimum_panel_width(qtbot, section):
     panel = SettingsPanel(sm.Settings())
     qtbot.addWidget(panel)
