@@ -82,3 +82,12 @@ def test_api_key_is_never_written_to_settings(tmp_path, memory_keyring):
     text = p.read_text(encoding="utf-8")
     assert "sk-" not in text
     assert "api_key" not in text
+
+
+def test_asr_values_are_validated():
+    s = sm.Settings.from_dict({"asr": {"model": "large-v3", "cpu_threads": 0, "beam_size": 99,
+                                       "endpoint_silence_ms": 5, "max_utterance_s": 100}})
+    assert s.asr.model == "small.en"
+    assert s.asr.cpu_threads == 1 and s.asr.beam_size == 5
+    assert s.asr.endpoint_silence_ms == 200 and s.asr.max_utterance_s == 25.0
+    assert sm.Settings.from_dict({"asr": {"model": "base.en"}}).asr.model == "base.en"

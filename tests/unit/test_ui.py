@@ -149,3 +149,99 @@ def test_settings_panel_cancel_does_not_change(qtbot, qapp, tmp_path):
     next(s for s in panel.sections if isinstance(s, PromptSection)).editor.setPlainText("x")
     panel.reject()
     assert app.settings.llm.system_prompt == before
+
+
+def _service(model=None):
+    from pathlib import Path
+
+    from interview_assistant.asr.service import TranscriptionService
+    from tests.fakes import ready_manager
+
+    return TranscriptionService(sm.Settings().asr, Path("."), manager=ready_manager(model))
+
+
+def test_transcript_lines_reach_window_and_store(qtbot, qapp, tmp_path):
+    from interview_assistant.asr.transcriber import Transcript
+
+    app = App(qapp, sm.Settings(), tmp_path / "s.json", transcription=_service())
+    qtbot.addWidget(app.window)
+    app.transcription.transcript.emit(
+        Transcript("loopback", "Why this company?", datetime(2026, 1, 1, 9, 0, 5), 1.5, 0.5, 1.1))
+    app.transcription.transcript.emit(
+        Transcript("mic", "Because of the team.", datetime(2026, 1, 1, 9, 0, 9), 1.2, 0.4, 0.9))
+    text = app.window.transcript.toPlainText().replace("\xa0", " ")
+    assert "09:00:05  Interviewer: Why this company?" in text
+    assert "09:00:09  You: Because of the team." in text
+    assert [s.source for s in app.transcript.snapshot()] == ["loopback", "mic"]
+    app.window.clear_transcript_requested.emit()
+    assert len(app.transcript) == 0 and app.window.transcript.toPlainText() == ""
+
+
+def test_status_is_listening_only_when_everything_is_ready(qtbot, qapp, tmp_path,
+                                                           memory_keyring):
+    from interview_assistant.audio.capture import AudioCapture
+    from tests.fakes import World
+
+    secrets.set_api_key("sk-fake0000test1111beef")
+    capture = AudioCapture(sm.Settings().audio, pa_factory=World().factory)
+    app = App(qapp, sm.Settings(), tmp_path / "s.json", capture=capture,
+              transcription=_service())
+    qtbot.addWidget(app.window)
+    assert app.window.status_pill.report.status is Status.INITIALIZING
+    app.start()
+    try:
+        qtbot.waitUntil(lambda: app.window.status_pill.report.status is Status.LISTENING,
+                        timeout=5000)
+        assert all(c.ok for c in app.window.status_pill.report.checks)
+        names = [c.name for c in app.window.status_pill.report.checks]
+        assert names == ["DeepSeek API key", "Microphone", "Call audio", "Speech model",
+                         "Transcriber"]
+        app.set_paused(True)
+        assert app.window.status_pill.report.status is Status.PAUSED
+        assert app.transcription.status().paused
+        app.set_paused(False)
+        assert app.window.status_pill.report.status is Status.LISTENING
+    finally:
+        app.shutdown()
+
+
+def test_model_download_progress_shows_in_status(qtbot, qapp, tmp_path, memory_keyring):
+    from interview_assistant.asr.model_manager import ModelState, ModelStatus
+
+    app = App(qapp, sm.Settings(), tmp_path / "s.json", transcription=_service())
+    qtbot.addWidget(app.window)
+    app.transcription.models._set(ModelStatus(ModelState.DOWNLOADING, "small.en", 0.37))
+    app.refresh_health()
+    report = app.window.status_pill.report
+    assert report.status is Status.INITIALIZING  # shown even before the key is entered
+    assert report.message == "downloading speech model 37%…"
+    app.transcription.models._set(ModelStatus(ModelState.FAILED, "small.en", error="offline"))
+    app.refresh_health()
+    assert app.window.status_pill.report.status is Status.ERROR
+
+
+def test_transcription_section_switches_model(qtbot, qapp, tmp_path):
+    from interview_assistant.asr.model_manager import ModelState
+    from interview_assistant.ui.settings_panel import TranscriptionSection
+
+    path = tmp_path / "s.json"
+    service = _service()
+    app = App(qapp, sm.Settings(), path, transcription=service)
+    qtbot.addWidget(app.window)
+    service.start()
+    try:
+        qtbot.waitUntil(lambda: service.status().model.state is ModelState.READY, timeout=3000)
+        panel = SettingsPanel(app.settings, app.window, transcription=service)
+        qtbot.addWidget(panel)
+        panel.saved.connect(app._on_settings_saved)
+        sec = next(s for s in panel.sections if isinstance(s, TranscriptionSection))
+        assert sec.model_combo.currentData() == "small.en"
+        assert "small.en — ready" in sec.state.text()
+        sec.model_combo.setCurrentIndex(sec.model_combo.findData("base.en"))
+        sec.pause_ms.setValue(800)
+        panel._save()
+        saved = sm.load(path)
+        assert saved.asr.model == "base.en" and saved.asr.endpoint_silence_ms == 800
+        qtbot.waitUntil(lambda: service.models.model_name == "base.en", timeout=3000)
+    finally:
+        service.stop()

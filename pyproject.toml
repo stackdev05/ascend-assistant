@@ -28,7 +28,7 @@ dev = [
 ]
 
 [project.scripts]
-interview-assistant = "interview_assistant.__main__:main"
+interview-assistant = "interview_assistant.__main__:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]

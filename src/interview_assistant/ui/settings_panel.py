@@ -8,6 +8,7 @@ Later phases replace the placeholder sections with real ones.
 from __future__ import annotations
 
 import copy
+import os
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -28,7 +30,12 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..audio.capture import SourceState
 from ..config import paths
-from ..config.defaults import APP_DISPLAY_NAME, DEFAULT_SYSTEM_PROMPT
+from ..config.defaults import (
+    APP_DISPLAY_NAME,
+    ASR_MODELS,
+    DEFAULT_ASR_MODEL,
+    DEFAULT_SYSTEM_PROMPT,
+)
 from ..config.settings import Settings
 from .widgets.level_meter import LevelMeter
 
@@ -218,6 +225,75 @@ def _fill(combo: QComboBox, names, default: str | None, selected: str) -> None:
     combo.blockSignals(False)
 
 
+MODEL_LABELS = {
+    "small.en": "small.en — most accurate (≈2 s per sentence)",
+    "base.en": "base.en — fastest (≈0.6 s per sentence)",
+}
+
+
+class TranscriptionSection(Section):
+    title = "Transcription"
+
+    def __init__(self, transcription=None) -> None:
+        super().__init__()
+        self._service = transcription
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+
+        self.model_combo = QComboBox()
+        for name in ASR_MODELS:
+            self.model_combo.addItem(MODEL_LABELS.get(name, name), name)
+        self.pause_ms = QSpinBox()
+        self.pause_ms.setRange(300, 1500)
+        self.pause_ms.setSingleStep(50)
+        self.pause_ms.setSuffix(" ms")
+        self.pause_ms.setToolTip("How long a speaker must pause before the line is "
+                                 "transcribed. Shorter = faster lines, but sentences may split.")
+        self.threads = QSpinBox()
+        self.threads.setRange(1, max(1, min(16, os.cpu_count() or 4)))
+        self.threads.setToolTip("CPU threads for speech recognition. 4 is plenty; more barely "
+                                "helps.")
+        for row, (label, widget) in enumerate((("Speech model", self.model_combo),
+                                               ("End-of-sentence pause", self.pause_ms),
+                                               ("CPU threads", self.threads))):
+            grid.addWidget(QLabel(label), row, 0)
+            grid.addWidget(widget, row, 1)
+        lay.addLayout(grid)
+
+        self.state = QLabel()
+        self.state.setObjectName("muted")
+        self.state.setWordWrap(True)
+        lay.addWidget(self.state)
+        if transcription is not None:
+            transcription.status_changed.connect(self._show_status)
+            self._show_status()
+
+    def load(self, settings: Settings) -> None:
+        a = settings.asr
+        self.model_combo.setCurrentIndex(max(0, self.model_combo.findData(a.model)))
+        self.pause_ms.setValue(a.endpoint_silence_ms)
+        self.threads.setValue(a.cpu_threads)
+
+    def apply(self, settings: Settings) -> None:
+        settings.asr.model = self.model_combo.currentData() or DEFAULT_ASR_MODEL
+        settings.asr.endpoint_silence_ms = self.pause_ms.value()
+        settings.asr.cpu_threads = self.threads.value()
+
+    def reset_defaults(self) -> None:
+        self.load(Settings())
+
+    def _show_status(self) -> None:
+        m = self._service.status().model
+        text = f"Current: {m.name or '—'} — {m.state.value}"
+        if m.progress is not None:
+            text += f" {m.progress:.0%}"
+        if m.error:
+            text += f" ({m.error})"
+        self.state.setText(text + ". Models download once and stay on this PC.")
+
+
 class AboutSection(Section):
     title = "About"
 
@@ -250,7 +326,7 @@ class SettingsPanel(QDialog):
     saved = Signal(object)  # Settings
 
     def __init__(self, settings: Settings, parent: QWidget | None = None,
-                 capture=None) -> None:
+                 capture=None, transcription=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setModal(True)
@@ -261,6 +337,7 @@ class SettingsPanel(QDialog):
                                       "in a later build."),
             PromptSection(),
             AudioSection(capture),
+            TranscriptionSection(transcription),
             PlaceholderSection("Hotkeys", "Global shortcut customization is added in a later "
                                           "build."),
             PlaceholderSection("Display & Privacy", "Privacy mode, always-on-top, opacity, "

@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import paths
 from .defaults import (
+    ASR_MODELS,
     DEEPSEEK_BASE_URL,
     DEFAULT_ASR_MODEL,
     DEFAULT_HOTKEYS,
@@ -98,6 +99,12 @@ class Settings:
                                            if k in DEFAULT_HOTKEYS and isinstance(v, str)}}
         s.display.opacity = min(1.0, max(0.3, float(s.display.opacity)))
         s.display.font_size = min(20, max(8, int(s.display.font_size)))
+        if s.asr.model not in ASR_MODELS:
+            s.asr.model = DEFAULT_ASR_MODEL
+        s.asr.cpu_threads = min(16, max(1, s.asr.cpu_threads))
+        s.asr.beam_size = min(5, max(1, s.asr.beam_size))
+        s.asr.endpoint_silence_ms = min(2000, max(200, s.asr.endpoint_silence_ms))
+        s.asr.max_utterance_s = min(25.0, max(4.0, s.asr.max_utterance_s))
         return s
 
 

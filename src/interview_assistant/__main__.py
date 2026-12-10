@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import threading
 
@@ -66,5 +67,20 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
+def run() -> None:
+    """Console/GUI entry: exit immediately once the app has shut down cleanly.
+
+    Settings are saved and streams closed in App.shutdown(). A model download still in
+    flight runs on non-daemon library threads that Python would otherwise wait for, so the
+    process exits hard after flushing the logs instead of hanging in the background.
+    """
+    code = main()
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):  # None in a windowed exe
+        if stream is not None:
+            stream.flush()
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run()

@@ -93,9 +93,12 @@ class MainWindow(QMainWindow):
         self.settings_btn = QPushButton("⚙")
         self.settings_btn.setToolTip("Settings")
         self.settings_btn.setFixedWidth(36)
+        self.pause_btn.setText("Resume")  # size for the longer label, then show the real one
         for b in (self.suggest_btn, self.regen_btn, self.copy_btn, self.clear_btn,
                   self.pause_btn):
+            b.setMinimumWidth(b.sizeHint().width())  # labels never clip
             btns.addWidget(b)
+        self.pause_btn.setText("Pause")
         btns.addStretch(1)
         btns.addWidget(self.settings_btn)
         lay.addLayout(btns)
@@ -161,8 +164,9 @@ class MainWindow(QMainWindow):
         if not text:
             return
         QGuiApplication.clipboard().setText(text)
-        self.copy_btn.setText("Copied ✓")
-        QTimer.singleShot(1200, lambda: self.copy_btn.setText("Copy"))
+        self.copy_btn.setText("✓")
+        btn = self.copy_btn  # context object: the timer is cancelled if the button is deleted
+        QTimer.singleShot(1200, btn, lambda: btn.setText("Copy"))
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         self.closing.emit()

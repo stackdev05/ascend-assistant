@@ -135,3 +135,47 @@ class FakePA:
 
 
 assert pyaudio.paWASAPI is not None  # the real constants are used by the code under test
+
+
+# --- fake Whisper ------------------------------------------------------------------------------
+class FakeSeg:
+    def __init__(self, text: str, no_speech_prob: float = 0.01, avg_logprob: float = -0.2):
+        self.text = text
+        self.no_speech_prob = no_speech_prob
+        self.avg_logprob = avg_logprob
+
+
+class FakeModel:
+    """WhisperModel stand-in: replies with queued texts (str or list of FakeSeg), then
+    'line N'. The first call of a manager-loaded model is the warm-up."""
+
+    def __init__(self, replies=None, delay: float = 0.0) -> None:
+        self.replies = list(replies or [])
+        self.delay = delay
+        self.calls: list[tuple[int, dict]] = []
+
+    def transcribe(self, pcm, **kw):
+        self.calls.append((len(pcm), kw))
+        if self.delay:
+            time.sleep(self.delay)
+        reply = self.replies.pop(0) if self.replies else f"line {len(self.calls)}"
+        segs = reply if isinstance(reply, list) else [FakeSeg(reply)]
+        return iter(segs), None
+
+
+def ready_manager(model=None):
+    """A ModelManager whose 'download' and load are instant and return ``model``."""
+    from pathlib import Path
+
+    from interview_assistant.asr.model_manager import ModelManager
+
+    model = model or FakeModel()
+    loads = []
+
+    def loader(path, threads):
+        loads.append(threads)
+        return model
+
+    m = ModelManager(Path("."), fetch=lambda *a: ".", loader=loader)
+    m.loads = loads
+    return m
