@@ -1,6 +1,7 @@
 import threading
 import time
 import wave
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 from interview_assistant.asr import filters, model_manager
 from interview_assistant.asr.model_manager import ModelManager, ModelState
 from interview_assistant.asr.service import TranscriptionService
-from interview_assistant.asr.transcriber import Transcriber
+from interview_assistant.asr.transcriber import Transcriber, Transcript
 from interview_assistant.audio.vad import Utterance
 from interview_assistant.config.settings import AsrSettings
 from tests.fakes import FakeModel, FakeSeg, ready_manager
@@ -372,5 +373,148 @@ def test_settings_change_before_start_does_not_load_a_model():
     try:
         wait_for(lambda: m.status().state is ModelState.READY)
         assert m.model_name == "base.en"
+    finally:
+        service.stop()
+
+
+# --- echo suppression ----------------------------------------------------------------------------
+def test_echo_filter_matches_partial_and_misheard_copies():
+    f = filters.EchoFilter(window_s=1.5)
+    f.add_reference("Can you tell me about a time you disagreed with your manager?", 10.0, 14.0)
+    assert f.is_echo("tell me about a time you disagreed with a manager", 10.5, 14.2)
+    assert f.is_echo("disagreed with your manager", 12.0, 14.1)  # mic heard only the end
+    assert f.is_echo("Can you", 10.0, 10.6)
+    # your own answer, spoken right after the question: different words
+    assert not f.is_echo("Sure, at my last job we had a release deadline", 14.5, 18.0)
+    # same words but far away in time
+    assert not f.is_echo("tell me about a time you disagreed", 40.0, 43.0)
+    # one word in common is not enough for a short line
+    assert not f.is_echo("yes about that", 13.0, 14.0)
+    assert not f.is_echo("", 10.0, 11.0)
+
+
+def test_echo_filter_joins_neighbouring_call_lines():
+    f = filters.EchoFilter()
+    f.add_reference("So walk me through", 10.0, 11.5)
+    f.add_reference("your system design.", 11.7, 13.0)
+    assert f.is_echo("so walk me through your system design", 10.1, 13.2)
+
+
+def test_mic_line_waits_for_overlapping_call_audio_then_is_compared():
+    service = TranscriptionService(AsrSettings(), Path("."), manager=ready_manager())
+    got = []
+    service.transcript.connect(got.append)
+    # call audio 10-14 s is queued but not transcribed yet (worker not started)
+    service._worker.submit(Utterance("loopback", np.zeros(16000 * 4, dtype=np.float32),
+                                     10.0, 14.0, 14.6))
+    echo = Transcript("mic", "tell me about your weakness", datetime.now(), 3.8, 0.5, 1.0,
+                      10.2, 14.0)
+    mine = Transcript("mic", "I would say patience", datetime.now(), 2.0, 0.5, 1.0, 13.5, 15.5)
+    later = Transcript("mic", "Thanks for asking", datetime.now(), 1.0, 0.5, 1.0, 30.0, 31.0)
+    service._on_result(echo)
+    service._on_result(mine)
+    service._on_result(later)  # no call audio near it: shown at once
+    assert [t.text for t in got] == ["Thanks for asking"]
+    service._worker.clear_backlog()
+    service._on_result(Transcript("loopback", "Tell me about your weakness.", datetime.now(),
+                                  4.0, 0.5, 1.0, 10.0, 14.0))
+    assert [t.text for t in got] == ["Thanks for asking", "Tell me about your weakness.",
+                                     "I would say patience"]
+    assert service.echo_dropped == 1
+
+
+def test_held_mic_line_is_released_after_timeout(monkeypatch):
+    from interview_assistant.asr import service as service_mod
+
+    monkeypatch.setattr(service_mod, "ECHO_HOLD_S", 0.2)
+    service = TranscriptionService(AsrSettings(), Path("."), manager=ready_manager())
+    got = []
+    service.transcript.connect(got.append)
+    service._worker.submit(Utterance("loopback", np.zeros(16000, dtype=np.float32),
+                                     10.0, 11.0, 11.6))
+    service._on_result(Transcript("mic", "hello", datetime.now(), 1.0, 0.1, 0.5, 10.0, 11.0))
+    service._release_held()
+    assert got == []
+    time.sleep(0.25)
+    service._release_held()  # the 250 ms release timer does this once started
+    assert [t.text for t in got] == ["hello"]
+
+
+def test_reset_audio_forgets_queued_and_held_lines():
+    service = TranscriptionService(AsrSettings(), Path("."), manager=ready_manager())
+    got = []
+    service.transcript.connect(got.append)
+    service._worker.submit(Utterance("loopback", np.zeros(16000, dtype=np.float32),
+                                     10.0, 11.0, 11.6))
+    service._on_result(Transcript("mic", "hello", datetime.now(), 1.0, 0.1, 0.5, 10.0, 11.0))
+    service.reset_audio()
+    assert service.status().backlog == 0
+    service._release_held()
+    assert got == []
+
+
+class SourceAwareModel(FakeModel):
+    """Replies per source (told apart by level: the echo is quieter) and sentence order."""
+
+    def __init__(self, loud: list[str], quiet: list[str]) -> None:
+        super().__init__()
+        self.loud, self.quiet = list(loud), list(quiet)
+
+    def transcribe(self, pcm, **kw):
+        self.calls.append((len(pcm), kw))
+        if not np.any(pcm):
+            return iter([FakeSeg("")]), None  # warm-up
+        queue = self.loud if np.max(np.abs(pcm)) > 0.2 else self.quiet
+        return iter([FakeSeg(queue.pop(0) if queue else "extra")]), None
+
+
+def feed_both(service, mic, loop, t0=1000.0):
+    """Both sources in real-time order, 20 ms at a time, like two live streams."""
+    for i in range(0, max(len(mic), len(loop)), 320):
+        t = t0 + (i + 320) / 16000
+        service.consume("loopback", loop[i:i + 320], t)
+        service.consume("mic", mic[i:i + 320], t)
+
+
+def test_service_drops_mic_echo_of_the_interviewer(qtbot):
+    speech = _fixture()
+    speech = speech / np.max(np.abs(speech)) * 0.8
+    model = SourceAwareModel(
+        loud=["Can you tell me about a time?", "What did you learn?"],
+        quiet=["can you tell me about the time", "what did you learn"])
+    service = TranscriptionService(AsrSettings(), Path("."), manager=ready_manager(model))
+    got = []
+    service.transcript.connect(got.append)
+    service.start()
+    try:
+        qtbot.waitUntil(lambda: service.status().model.state is ModelState.READY, timeout=3000)
+        silence = np.zeros(16000, dtype=np.float32)
+        loop = np.concatenate([silence, speech, silence])
+        feed_both(service, mic=loop * 0.15, loop=loop)
+        qtbot.waitUntil(lambda: service.echo_dropped == 2 and len(got) == 2, timeout=3000)
+        qtbot.wait(300)  # nothing else arrives
+        assert [(t.source, t.text) for t in got] == [
+            ("loopback", "Can you tell me about a time?"), ("loopback", "What did you learn?")]
+    finally:
+        service.stop()
+
+
+def test_service_keeps_own_answer_without_delay(qtbot):
+    speech = _fixture()
+    speech = speech / np.max(np.abs(speech)) * 0.8
+    model = SourceAwareModel(loud=["I led the migration.", "We shipped early."], quiet=[])
+    service = TranscriptionService(AsrSettings(), Path("."), manager=ready_manager(model))
+    got = []
+    service.transcript.connect(got.append)
+    service.start()
+    try:
+        qtbot.waitUntil(lambda: service.status().model.state is ModelState.READY, timeout=3000)
+        silence = np.zeros(16000, dtype=np.float32)
+        mic = np.concatenate([silence, speech, silence])
+        feed_both(service, mic=mic, loop=np.zeros_like(mic))  # interviewer silent
+        qtbot.waitUntil(lambda: len(got) == 2, timeout=1000)  # no echo hold involved
+        assert [(t.source, t.text) for t in got] == [
+            ("mic", "I led the migration."), ("mic", "We shipped early.")]
+        assert service.echo_dropped == 0
     finally:
         service.stop()

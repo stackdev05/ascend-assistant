@@ -126,3 +126,20 @@ def test_silero_ignores_silence_and_noise():
     ep = Endpointer("mic", SileroVad())
     noise = rng.normal(0, 0.01, 16000 * 5).astype(np.float32)
     assert run(ep, np.concatenate([np.zeros(16000 * 3, dtype=np.float32), noise])) == []
+
+
+def test_speech_start_is_exposed_while_speaking():
+    ep = Endpointer("loopback", prob_vad)
+    assert ep.speech_start is None
+    run(ep, frames((0.0, 30), (0.9, 20)))
+    assert ep.in_speech
+    assert ep.speech_start == pytest.approx(100.0 + 21 * FRAME_S, abs=1e-6)  # incl. pre-roll
+    run(ep, frames((0.0, 30)), t0=100.0 + 50 * FRAME_S)
+    assert not ep.in_speech and ep.speech_start is None
+
+
+def test_speech_start_moves_after_a_forced_cut():
+    ep = Endpointer("loopback", prob_vad, EndpointConfig(max_utterance_s=4.0))
+    [u] = run(ep, frames((0.0, 10), (0.9, 140)))
+    assert u.forced and ep.in_speech
+    assert ep.speech_start == pytest.approx(u.t_end, abs=1e-6)

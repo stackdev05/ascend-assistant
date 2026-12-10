@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 
 NOTICE_S = 6.0  # how long "microphone switched to …" stays next to the status
 HOTKEY_NOTICE_S = 20.0
+SLEEP_GAP_S = 15.0  # the 1 s health tick was silent this long (wall clock) = PC slept
 
 
 class App(QObject):
@@ -44,6 +45,7 @@ class App(QObject):
         self.paused = False
         self._started = False
         self._closing = False
+        self._last_tick_wall = time.time()
         self._has_key = secrets.get_api_key() is not None
         self.key_rejected = False  # DeepSeek answered 401/403 to the stored key
         self._notice: tuple[str, float] = ("", 0.0)
@@ -104,6 +106,7 @@ class App(QObject):
         self.window.show()
         self.transcription.start()
         self.capture.start()
+        self._last_tick_wall = time.time()
         self.health.start()
         self._started = True
         self._register_hotkeys()
@@ -340,7 +343,20 @@ class App(QObject):
             notice=notice if time.monotonic() < until else "")
 
     def _health_tick(self) -> None:
+        now = time.time()
+        gap, self._last_tick_wall = now - self._last_tick_wall, now
+        if gap > SLEEP_GAP_S:
+            self.on_resumed(gap)
         self.transcription.ensure_running()
+
+    def on_resumed(self, gap_s: float) -> None:
+        """The PC slept (or the app was frozen): audio devices may have changed or gone stale,
+        and audio from before the gap is meaningless. Reopen everything and start clean."""
+        log.info("power: resumed after %.0fs; reopening audio", gap_s)
+        self.transcription.reset_audio()
+        self.capture.refresh()
+        self._set_notice("resumed after sleep; reconnecting audio")
+        self.refresh_health()
 
     def refresh_health(self) -> None:
         if not self._closing:

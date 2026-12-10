@@ -39,6 +39,8 @@ class Transcript:
     audio_s: float
     asr_s: float  # inference time
     latency_s: float  # end of speech -> text ready
+    t_start: float = 0.0  # speech start / end, monotonic seconds (for echo matching)
+    t_end: float = 0.0
 
 
 class Transcriber:
@@ -51,6 +53,7 @@ class Transcriber:
         self._cv = threading.Condition()
         self._stop = False
         self._thread: threading.Thread | None = None
+        self._current: list[Utterance] = []  # taken from the queue, not yet transcribed
         self._dupes = filters.DuplicateFilter()
         self._beat = time.monotonic()
         self._busy_since: float | None = None
@@ -86,6 +89,12 @@ class Transcriber:
             self._q.clear()
         self._dupes.reset()
 
+    def pending(self, source: str) -> list[tuple[float, float]]:
+        """(start, end) of this source's utterances queued or being transcribed."""
+        with self._cv:
+            return [(u.t_start, u.t_end) for u in (*self._current, *self._q)
+                    if u.source == source]
+
     @property
     def backlog(self) -> int:
         with self._cv:
@@ -117,13 +126,20 @@ class Transcriber:
                     self._cv.wait(0.5)
                     continue
                 batch = self._take()
+                self._current = list(batch)
             self._busy_since = time.monotonic()
             try:
                 for utt in batch:
-                    self._transcribe(model, utt)
+                    result = self._transcribe(model, utt)
+                    with self._cv:
+                        self._current.remove(utt)
+                    if result is not None:
+                        self._on_result(result)
             except Exception:  # noqa: BLE001 - keep the worker alive
                 log.exception("asr: transcription failed")
             finally:
+                with self._cv:
+                    self._current.clear()
                 self._busy_since = None
 
     def _take(self) -> list[Utterance]:
@@ -144,7 +160,7 @@ class Transcriber:
         log.info("asr: behind by %d utterances; merged into %d", len(items), len(merged))
         return merged
 
-    def _transcribe(self, model, utt: Utterance) -> None:
+    def _transcribe(self, model, utt: Utterance) -> Transcript | None:
         t0 = time.monotonic()
         segments, _info = model.transcribe(
             utt.pcm, language="en", beam_size=self.beam_size, vad_filter=False,
@@ -168,7 +184,7 @@ class Transcriber:
                   utt.source, utt.duration, t1 - t0, t1 - utt.t_detected,
                   f" (dropped: {reason})" if reason else "")
         if reason:
-            return
+            return None
         started = datetime.now() - timedelta(seconds=max(0.0, time.monotonic() - utt.t_start))
-        self._on_result(Transcript(utt.source, text, started, utt.duration, t1 - t0,
-                                   t1 - utt.t_detected))
+        return Transcript(utt.source, text, started, utt.duration, t1 - t0,
+                          t1 - utt.t_detected, utt.t_start, utt.t_end)

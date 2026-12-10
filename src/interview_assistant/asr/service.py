@@ -3,30 +3,40 @@
     AudioCapture consumer (audio-<source> thread)
         -> per-source Endpointer (Silero VAD)  -> Utterance
         -> Transcriber (asr-worker thread, one Whisper model)  -> Transcript
+        -> echo gate (mic lines repeating the call audio are dropped)
         -> Qt signal ``transcript`` (delivered on the GUI thread)
 
 Pause drops frames before the VAD; streams stay open so resuming is instant.
+
+Echo gate: a mic line is held back while call audio spoken at the same time is still being
+heard or transcribed (at most ECHO_HOLD_S), then compared with it. With headphones the call
+audio is rarely busy while you talk, so mic lines are almost never delayed.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..audio.vad import EndpointConfig, Endpointer, SileroVad
 from ..config.settings import AsrSettings
+from . import filters
 from .model_manager import ModelManager, ModelStatus
 from .transcriber import Transcriber, Transcript
 
 log = logging.getLogger(__name__)
 
 GAP_FLUSH_S = 0.5  # audio arriving this much later than expected = stream restarted
+ECHO_WINDOW_S = 1.5  # mic and call speech this close in time can be the same words
+ECHO_HOLD_S = 5.0  # longest a mic line waits for the call audio's transcript
+RELEASE_INTERVAL_MS = 250
 
 
 @dataclass(frozen=True)
@@ -51,8 +61,15 @@ class TranscriptionService(QObject):
         self.models = manager or ModelManager(models_dir)
         self.models.status_changed.connect(self.status_changed)
         self._vad_factory = vad_factory or SileroVad
-        self._worker = Transcriber(lambda: self.models.model, self.transcript.emit,
+        self._worker = Transcriber(lambda: self.models.model, self._on_result,
                                    settings.beam_size)
+        self._echo = filters.EchoFilter(window_s=ECHO_WINDOW_S)
+        self._held: list[tuple[Transcript, float]] = []  # (mic line, release deadline)
+        self._held_lock = threading.Lock()
+        self.echo_dropped = 0
+        self._release_timer = QTimer(self)
+        self._release_timer.setInterval(RELEASE_INTERVAL_MS)
+        self._release_timer.timeout.connect(self._release_held)
         self._paused = False
         self._started = False
         self._epoch = 0  # bumped to make every source rebuild/reset its endpointer
@@ -63,11 +80,13 @@ class TranscriptionService(QObject):
     # --- lifecycle --------------------------------------------------------------------------
     def start(self) -> None:
         self._started = True
+        self._release_timer.start()
         self._worker.start()
         self.models.load(self._settings.model, self._settings.cpu_threads)
 
     def stop(self) -> None:
         self._started = False
+        self._release_timer.stop()
         self._worker.stop()
         self.models.stop()
 
@@ -94,8 +113,13 @@ class TranscriptionService(QObject):
         self._paused = paused
         self._bump_epoch()  # discard half-heard speech on pause; start clean on resume
         if paused:
-            self._worker.clear_backlog()
+            self._discard_pending()
         self.status_changed.emit()
+
+    def reset_audio(self) -> None:
+        """Forget half-heard speech and queued audio (e.g. after the PC slept)."""
+        self._bump_epoch()
+        self._discard_pending()
 
     def status(self) -> TranscriptionStatus:
         return TranscriptionStatus(self.models.status(), self._worker.alive(),
@@ -116,6 +140,52 @@ class TranscriptionService(QObject):
                 self._worker.submit(utt)
         for utt in ep.feed(pcm, t):
             self._worker.submit(utt)
+
+    def _discard_pending(self) -> None:
+        self._worker.clear_backlog()
+        with self._held_lock:
+            self._held.clear()
+        self._echo.reset()
+
+    # --- results (asr-worker thread; release timer on the GUI thread) -----------------------
+    def _on_result(self, t: Transcript) -> None:
+        if t.source == "mic":
+            with self._held_lock:
+                self._held.append((t, time.monotonic() + ECHO_HOLD_S))
+        else:
+            self._echo.add_reference(t.text, t.t_start, t.t_end)
+            self.transcript.emit(t)
+        self._release_held()
+
+    def _release_held(self) -> None:
+        now = time.monotonic()
+        ready: list[Transcript] = []
+        with self._held_lock:
+            if not self._held:
+                return
+            keep = []
+            for t, deadline in self._held:
+                if self._echo.is_echo(t.text, t.t_start, t.t_end):
+                    self.echo_dropped += 1
+                    log.debug("asr: mic %.1fs dropped: echo of call audio", t.audio_s)
+                elif now < deadline and self._call_audio_busy(t.t_start, t.t_end):
+                    keep.append((t, deadline))
+                else:
+                    ready.append(t)
+            self._held = keep
+        for t in ready:
+            self.transcript.emit(t)
+
+    def _call_audio_busy(self, t_start: float, t_end: float) -> bool:
+        """Is loopback speech near [t_start, t_end] still being heard or transcribed?"""
+        w = ECHO_WINDOW_S
+        with self._lock:
+            current = self._endpointers.get("loopback")
+        start = current[1].speech_start if current is not None else None
+        if start is not None and start <= t_end + w:
+            return True
+        return any(s <= t_end + w and e >= t_start - w
+                   for s, e in self._worker.pending("loopback"))
 
     def _endpointer(self, source: str) -> Endpointer:
         with self._lock:

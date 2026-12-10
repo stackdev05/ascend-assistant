@@ -610,6 +610,7 @@ def test_hotkeys_section_validates_and_saves(qtbot, qapp, tmp_path):
         sec = HotkeysSection(mine)
         qtbot.addWidget(sec)
         s = sm.Settings()
+        s.hotkeys = dict(HK)  # not the defaults: a running copy of the app may hold those
         sec.load(s)
         assert sec.values() == s.hotkeys
         assert not sec.has_problems()
@@ -617,7 +618,7 @@ def test_hotkeys_section_validates_and_saves(qtbot, qapp, tmp_path):
         def set_key(action, text):
             sec.edits[action].setKeySequence(QKeySequence.fromString(text))
 
-        set_key("regenerate", "Ctrl+Shift+A")  # same as Suggest
+        set_key("regenerate", HK["suggest"])  # same as Suggest
         assert sec.problems["regenerate"].text() == "same as “Suggest answer”"
         set_key("regenerate", "Shift+R")
         assert sec.problems["regenerate"].text().startswith("needs Ctrl, Alt or Win")
@@ -651,3 +652,19 @@ def test_changed_hotkeys_are_reregistered_on_save(qtbot, qapp, tmp_path, memory_
         assert app.hotkeys.is_available("Ctrl+Alt+Shift+F13") == ""  # old one released
     finally:
         app.hotkeys.close()
+
+
+def test_resume_after_sleep_reopens_audio_and_forgets_old_speech(qtbot, qapp, tmp_path,
+                                                                 monkeypatch):
+    app = App(qapp, sm.Settings(), tmp_path / "s.json")
+    qtbot.addWidget(app.window)
+    calls = []
+    monkeypatch.setattr(app.capture, "refresh", lambda: calls.append("refresh"))
+    monkeypatch.setattr(app.transcription, "reset_audio", lambda: calls.append("reset"))
+    monkeypatch.setattr(app.transcription, "ensure_running", lambda: False)
+    app._health_tick()
+    assert calls == []  # a normal 1 s tick
+    app._last_tick_wall -= 120  # the timer was silent for 2 minutes: the PC slept
+    app._health_tick()
+    assert calls == ["reset", "refresh"]
+    assert "sleep" in app._health_inputs().notice

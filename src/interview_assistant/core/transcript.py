@@ -6,6 +6,7 @@ Nothing here is ever written to disk. Thread-safe: the GUI thread appends, the L
 
 from __future__ import annotations
 
+import bisect
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -27,8 +28,13 @@ class TranscriptStore:
         self._lock = threading.Lock()
 
     def add(self, segment: Segment) -> None:
+        """Kept in speech order: a mic line held back by the echo check can arrive after a
+        later call-audio line."""
         with self._lock:
-            self._segments.append(segment)
+            if self._segments and segment.started_at < self._segments[-1].started_at:
+                bisect.insort(self._segments, segment, key=lambda s: s.started_at)
+            else:
+                self._segments.append(segment)
             if len(self._segments) > self._max:
                 del self._segments[: len(self._segments) - self._max]
 

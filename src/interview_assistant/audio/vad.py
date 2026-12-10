@@ -124,6 +124,12 @@ class Endpointer:
     def in_speech(self) -> bool:
         return self._in_speech
 
+    @property
+    def speech_start(self) -> float | None:
+        """Start time of the speech being heard now (None when idle). Safe to read from
+        another thread: a single attribute, replaced, never mutated."""
+        return self._speech_start
+
     def feed(self, pcm: np.ndarray, t_arrival: float) -> list[Utterance]:
         """Process audio whose last sample arrived at monotonic time t_arrival."""
         buf = np.concatenate([self._pending, pcm]) if self._pending.size else pcm
@@ -157,6 +163,7 @@ class Endpointer:
     def _reset_state(self) -> None:
         self._preroll.clear()
         self._in_speech = False
+        self._speech_start: float | None = None
         self._hot = 0  # consecutive frames above start_threshold while idle
         self._silence = 0  # trailing silent frames while in speech
         self._lead = 0  # pre-roll frames at the start of the utterance
@@ -176,6 +183,7 @@ class Endpointer:
                 for f, pp, tt in self._preroll:
                     self._append(f, pp, tt)
                 self._preroll.clear()
+                self._speech_start = self._times[0] - FRAME_S
             return None
 
         self._append(frame, p, t_end)
@@ -213,6 +221,7 @@ class Endpointer:
         self._times = self._times[cut:]
         self._lead = 0
         self._silence = 0
+        self._speech_start = self._times[0] - FRAME_S if self._times else None
         for pp in reversed(self._probs):  # trailing silence inside the remainder
             if pp >= self.config.start_threshold:
                 break
