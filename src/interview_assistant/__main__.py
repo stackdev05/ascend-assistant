@@ -59,8 +59,8 @@ def main(argv: list[str] | None = None) -> int:
 
     app = App(qapp, settings_mod.load())
     guard.activate_requested.connect(app.activate)
-    qapp.aboutToQuit.connect(app.save_settings)
-    app.show()
+    qapp.aboutToQuit.connect(app.shutdown)
+    app.start()
     code = qapp.exec()
     log.info("exiting with code %s", code)
     return code

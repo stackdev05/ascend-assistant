@@ -96,6 +96,50 @@ def test_settings_panel_saves_prompt(qtbot, qapp, tmp_path):
     assert saved.window.settings_panel_size == [600, 700]
 
 
+def test_audio_section_selects_device_and_restarts_capture(qtbot, qapp, tmp_path):
+    from interview_assistant.audio.capture import AudioCapture, SourceState
+    from interview_assistant.ui.settings_panel import AudioSection
+    from tests.fakes import World
+
+    world = World()
+    capture = AudioCapture(sm.Settings().audio, pa_factory=world.factory)
+    path = tmp_path / "s.json"
+    app = App(qapp, sm.Settings(), path, capture=capture)
+    qtbot.addWidget(app.window)
+    capture.start()
+    try:
+        qtbot.waitUntil(lambda: all(s.state is SourceState.RUNNING
+                                    for s in capture.status().values()), timeout=3000)
+        qtbot.waitUntil(lambda: app.window.mic_meter._active, timeout=1000)
+        panel = SettingsPanel(app.settings, app.window, capture=capture)
+        qtbot.addWidget(panel)
+        panel.saved.connect(app._on_settings_saved)
+        audio = next(s for s in panel.sections if isinstance(s, AudioSection))
+        items = [audio.mic_combo.itemText(i) for i in range(audio.mic_combo.count())]
+        assert items == ["Windows default (Jack Mic (Realtek))", "Jack Mic (Realtek)",
+                         "Headset Mic (USB)"]
+        audio.mic_combo.setCurrentIndex(audio.mic_combo.findData("Headset Mic (USB)"))
+        panel._save()
+        assert sm.load(path).audio.mic_device == "Headset Mic (USB)"
+        qtbot.waitUntil(lambda: capture.status()["mic"].device == "Headset Mic (USB)",
+                        timeout=3000)
+    finally:
+        capture.stop()
+
+
+def test_saved_device_not_connected_is_kept_in_list(qtbot):
+    from interview_assistant.ui.settings_panel import AudioSection
+
+    s = sm.Settings()
+    s.audio.mic_device = "Old USB Mic"
+    sec = AudioSection(None)
+    qtbot.addWidget(sec)
+    sec.load(s)
+    assert sec.mic_combo.currentText() == "Old USB Mic (not connected)"
+    sec.apply(s)
+    assert s.audio.mic_device == "Old USB Mic"
+
+
 def test_settings_panel_cancel_does_not_change(qtbot, qapp, tmp_path):
     app = App(qapp, sm.Settings(), tmp_path / "s.json")
     qtbot.addWidget(app.window)

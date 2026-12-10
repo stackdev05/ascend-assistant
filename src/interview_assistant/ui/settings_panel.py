@@ -12,7 +12,10 @@ import copy
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
     QDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
@@ -23,9 +26,11 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..audio.capture import SourceState
 from ..config import paths
 from ..config.defaults import APP_DISPLAY_NAME, DEFAULT_SYSTEM_PROMPT
 from ..config.settings import Settings
+from .widgets.level_meter import LevelMeter
 
 
 class Section(QWidget):
@@ -84,6 +89,135 @@ class PromptSection(Section):
         self.editor.setPlainText(DEFAULT_SYSTEM_PROMPT)
 
 
+class AudioSection(Section):
+    title = "Audio"
+
+    def __init__(self, capture=None) -> None:
+        super().__init__()
+        self._capture = capture
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+
+        hint = QLabel("Call audio is the speakers or headset your meeting app plays through. "
+                      "Use headphones so the microphone doesn't pick up the interviewer.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        self.mic_combo = QComboBox()
+        self.loop_combo = QComboBox()
+        self.mic_meter = LevelMeter("Microphone level")
+        self.loop_meter = LevelMeter("Call audio level")
+        self.mic_state = QLabel()
+        self.loop_state = QLabel()
+        for lbl in (self.mic_state, self.loop_state):
+            lbl.setObjectName("muted")
+            lbl.setWordWrap(True)
+        for row, (label, combo, meter, state) in enumerate((
+            ("Microphone (You)", self.mic_combo, self.mic_meter, self.mic_state),
+            ("Call audio (Interviewer)", self.loop_combo, self.loop_meter, self.loop_state),
+        )):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(20)
+            grid.addWidget(QLabel(label), row * 2, 0)
+            grid.addWidget(combo, row * 2, 1)
+            grid.addWidget(meter, row * 2, 2)
+            grid.addWidget(state, row * 2 + 1, 1, 1, 2)
+        lay.addLayout(grid)
+
+        self.keepalive = QCheckBox("Keep call-audio capture active during silence (recommended)")
+        self.keepalive.setToolTip("Plays inaudible silence on the call-audio device so Windows "
+                                  "keeps delivering audio; lets the app detect disconnects.")
+        lay.addWidget(self.keepalive)
+
+        row = QHBoxLayout()
+        note = QLabel("Meters show the devices currently in use. Changes apply on Save.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        refresh = QPushButton("Refresh devices")
+        refresh.setEnabled(capture is not None)
+        refresh.clicked.connect(self._refresh)
+        row.addWidget(note, 1)
+        row.addWidget(refresh)
+        lay.addLayout(row)
+
+        self._mic_value = ""
+        self._loop_value = ""
+        if capture is not None:
+            capture.devices_changed.connect(self._on_devices_changed)
+            capture.status_changed.connect(self._show_status)
+            capture.level.connect(self._on_level)
+            self._show_status()
+
+    # Section API
+    def load(self, settings: Settings) -> None:
+        self._mic_value = settings.audio.mic_device
+        self._loop_value = settings.audio.loopback_device
+        self.keepalive.setChecked(settings.audio.keepalive)
+        self._repopulate()
+
+    def apply(self, settings: Settings) -> None:
+        settings.audio.mic_device = self.mic_combo.currentData() or ""
+        settings.audio.loopback_device = self.loop_combo.currentData() or ""
+        settings.audio.keepalive = self.keepalive.isChecked()
+
+    def reset_defaults(self) -> None:
+        self._mic_value = self._loop_value = ""
+        self.keepalive.setChecked(True)
+        self._repopulate()
+
+    # internals
+    def _refresh(self) -> None:
+        self._capture.refresh()
+
+    def _on_devices_changed(self) -> None:
+        self._remember_selection()  # keep an unsaved choice across reconnects
+        self._repopulate()
+
+    def _remember_selection(self) -> None:
+        if self.mic_combo.count():
+            self._mic_value = self.mic_combo.currentData() or ""
+        if self.loop_combo.count():
+            self._loop_value = self.loop_combo.currentData() or ""
+
+    def _repopulate(self) -> None:
+        devs = self._capture.devices() if self._capture is not None else None
+        _fill(self.mic_combo, devs.mics if devs else (), devs.default_mic if devs else None,
+              self._mic_value)
+        _fill(self.loop_combo, devs.renders if devs else (),
+              devs.default_render if devs else None, self._loop_value)
+
+    def _show_status(self) -> None:
+        st = self._capture.status()
+        for src, label, meter in (("mic", self.mic_state, self.mic_meter),
+                                  ("loopback", self.loop_state, self.loop_meter)):
+            s = st[src]
+            text = f"In use: {s.device} — {s.state.value}" if s.device else s.state.value
+            if s.fell_back:
+                text += " (saved device not found; using Windows default)"
+            if s.error and s.state is not SourceState.RUNNING:
+                text += f" — {s.error}"
+            label.setText(text)
+            meter.set_active(s.state is SourceState.RUNNING)
+
+    def _on_level(self, source: str, db: float) -> None:
+        (self.mic_meter if source == "mic" else self.loop_meter).set_level_db(db)
+
+
+def _fill(combo: QComboBox, names, default: str | None, selected: str) -> None:
+    combo.blockSignals(True)
+    combo.clear()
+    combo.addItem(f"Windows default ({default})" if default else "Windows default", "")
+    for name in names:
+        combo.addItem(name, name)
+    if selected and selected not in names:
+        combo.addItem(f"{selected} (not connected)", selected)
+    combo.setCurrentIndex(max(0, combo.findData(selected)))
+    combo.blockSignals(False)
+
+
 class AboutSection(Section):
     title = "About"
 
@@ -115,7 +249,8 @@ class AboutSection(Section):
 class SettingsPanel(QDialog):
     saved = Signal(object)  # Settings
 
-    def __init__(self, settings: Settings, parent: QWidget | None = None) -> None:
+    def __init__(self, settings: Settings, parent: QWidget | None = None,
+                 capture=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setModal(True)
@@ -125,8 +260,7 @@ class SettingsPanel(QDialog):
             PlaceholderSection("API", "DeepSeek API key, model and Test Connection are added "
                                       "in a later build."),
             PromptSection(),
-            PlaceholderSection("Audio", "Microphone and call-audio device selection is added "
-                                        "in a later build."),
+            AudioSection(capture),
             PlaceholderSection("Hotkeys", "Global shortcut customization is added in a later "
                                           "build."),
             PlaceholderSection("Display & Privacy", "Privacy mode, always-on-top, opacity, "

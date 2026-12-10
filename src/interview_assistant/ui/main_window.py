@@ -113,6 +113,14 @@ class MainWindow(QMainWindow):
     def set_health(self, report: HealthReport) -> None:
         self.status_pill.set_report(report)
 
+    def set_level(self, source: str, dbfs: float) -> None:
+        (self.mic_meter if source == "mic" else self.sys_meter).set_level_db(dbfs)
+
+    def set_meter_state(self, source: str, active: bool, tooltip: str) -> None:
+        meter = self.mic_meter if source == "mic" else self.sys_meter
+        meter.set_active(active)
+        meter.setToolTip(tooltip)
+
     def set_paused(self, paused: bool) -> None:
         self.pause_btn.blockSignals(True)
         self.pause_btn.setChecked(paused)

@@ -1,4 +1,4 @@
-"""Composition root: owns settings and wires the UI to the (later) audio/ASR/LLM services."""
+"""Composition root: owns settings and wires the UI to the audio/ASR/LLM services."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import QApplication
 
+from .audio.capture import AudioCapture, SourceState
 from .config import secrets
 from .config import settings as settings_mod
 from .config.settings import Settings
@@ -18,10 +19,12 @@ from .ui.theme import apply_theme
 
 log = logging.getLogger(__name__)
 
+SOURCE_LABELS = {"mic": "Microphone", "loopback": "Call audio"}
+
 
 class App(QObject):
     def __init__(self, qapp: QApplication, settings: Settings,
-                 settings_path: Path | None = None) -> None:
+                 settings_path: Path | None = None, capture: AudioCapture | None = None) -> None:
         super().__init__()
         self.qapp = qapp
         self.settings = settings
@@ -33,6 +36,10 @@ class App(QObject):
         self.window.restore_state(settings.window)
         self.window.set_privacy(settings.display.privacy_mode)
 
+        self.capture = capture or AudioCapture(settings.audio)
+        self.capture.level.connect(self.window.set_level)
+        self.capture.status_changed.connect(self._on_audio_status)
+
         w = self.window
         w.settings_requested.connect(self.open_settings)
         w.clear_answer_requested.connect(self.clear_answer)
@@ -43,11 +50,16 @@ class App(QObject):
         w.regenerate_requested.connect(self.suggest)
         w.closing.connect(self.save_settings)
 
-        self.refresh_health()
+        self._on_audio_status()
 
-    # --- actions -----------------------------------------------------------------------------
-    def show(self) -> None:
+    # --- lifecycle ---------------------------------------------------------------------------
+    def start(self) -> None:
         self.window.show()
+        self.capture.start()
+
+    def shutdown(self) -> None:
+        self.save_settings()
+        self.capture.stop()
 
     def activate(self) -> None:
         """Bring the window to the front (second launch, Ctrl+Shift+H restore)."""
@@ -57,6 +69,7 @@ class App(QObject):
         w.raise_()
         w.activateWindow()
 
+    # --- actions -----------------------------------------------------------------------------
     def suggest(self) -> None:
         # Phase 5 replaces this with the streaming DeepSeek request.
         if not secrets.get_api_key():
@@ -80,7 +93,7 @@ class App(QObject):
         self.save_settings()
 
     def open_settings(self) -> None:
-        panel = SettingsPanel(self.settings, self.window)
+        panel = SettingsPanel(self.settings, self.window, capture=self.capture)
         panel.saved.connect(self._on_settings_saved)
         panel.exec()
         panel.deleteLater()
@@ -93,6 +106,7 @@ class App(QObject):
         self.settings = new
         if font_changed:
             apply_theme(self.qapp, new.display.font_size)
+        self.capture.apply_settings(new.audio)
         self.save_settings()
         self.refresh_health()
 
@@ -104,18 +118,44 @@ class App(QObject):
             log.error("could not save settings: %s", e)
 
     # --- status ------------------------------------------------------------------------------
+    def _on_audio_status(self) -> None:
+        for src, st in self.capture.status().items():
+            tip = f"{SOURCE_LABELS[src]}: {st.device or '—'} ({st.state.value})"
+            self.window.set_meter_state(src, st.state is SourceState.RUNNING, tip)
+        self.refresh_health()
+
     def refresh_health(self) -> None:
-        """Phase 1 placeholder; phase 4's HealthMonitor computes this from live components."""
+        """Interim status logic; phase 4's HealthMonitor replaces it with heartbeat checks."""
         has_key = secrets.get_api_key() is not None
-        checks = (
-            Check("DeepSeek API key", has_key, "stored" if has_key else "not set"),
-            Check("Audio capture", False, "not in this build"),
-            Check("Transcription model", False, "not in this build"),
-        )
+        audio = self.capture.status()
+        checks = [Check("DeepSeek API key", has_key, "stored" if has_key else "not set")]
+        for src, st in audio.items():
+            detail = st.device or st.state.value
+            if st.fell_back:
+                detail += " (default; saved device missing)"
+            if st.error and st.state is not SourceState.RUNNING:
+                detail += f": {st.error}"
+            checks.append(Check(SOURCE_LABELS[src], st.state is SourceState.RUNNING, detail))
+        checks.append(Check("Transcription model", False, "not in this build"))
+
+        states = {st.state for st in audio.values()}
+        missing = [SOURCE_LABELS[s] for s, st in audio.items()
+                   if st.state is SourceState.NO_DEVICE]
+        reconnecting = [SOURCE_LABELS[s] for s, st in audio.items()
+                        if st.state is SourceState.RECONNECTING]
         if self.paused:
-            report = HealthReport(Status.PAUSED, "", checks)
+            report = HealthReport(Status.PAUSED, "", tuple(checks))
+        elif missing:
+            report = HealthReport(Status.CONFIG_REQUIRED,
+                                  f"{', '.join(missing)} not found", tuple(checks))
+        elif reconnecting:
+            report = HealthReport(Status.ERROR, f"reconnecting {', '.join(reconnecting).lower()}…",
+                                  tuple(checks))
         elif not has_key:
-            report = HealthReport(Status.CONFIG_REQUIRED, "API key missing", checks)
+            report = HealthReport(Status.CONFIG_REQUIRED, "API key missing", tuple(checks))
+        elif states & {SourceState.STARTING, SourceState.STOPPED}:
+            report = HealthReport(Status.INITIALIZING, "starting audio…", tuple(checks))
         else:
-            report = HealthReport(Status.INITIALIZING, "audio pipeline not built yet", checks)
+            report = HealthReport(Status.INITIALIZING, "transcription not built yet",
+                                  tuple(checks))
         self.window.set_health(report)
