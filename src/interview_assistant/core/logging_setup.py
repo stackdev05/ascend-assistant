@@ -54,6 +54,7 @@ def setup_logging(log_dir: Path, debug: bool = False) -> Path:
         sh.addFilter(redactor)
         root.addHandler(sh)
 
-    for noisy in ("httpx", "httpcore", "openai", "huggingface_hub", "urllib3", "faster_whisper"):
+    for noisy in ("httpx", "httpx2", "httpcore", "httpcore2", "openai", "huggingface_hub",
+                  "urllib3", "faster_whisper"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     return log_file

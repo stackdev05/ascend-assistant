@@ -206,3 +206,97 @@ def ready_manager(model=None):
     m = ModelManager(Path("."), fetch=lambda *a: ".", loader=loader)
     m.loads = loads
     return m
+
+
+# --- fake OpenAI SDK (DeepSeek) ----------------------------------------------------------------
+class _Obj:
+    def __init__(self, **kw) -> None:
+        self.__dict__.update(kw)
+
+
+def chunk(content=None, reasoning=None):
+    return _Obj(choices=[_Obj(delta=_Obj(content=content, reasoning_content=reasoning))])
+
+
+class FakeChatStream:
+    def __init__(self, chunks, delay: float) -> None:
+        self._chunks = list(chunks)
+        self._delay = delay
+        self.closed = False
+
+    def __iter__(self):
+        for c in self._chunks:
+            if self._delay:
+                time.sleep(self._delay)
+            if self.closed:
+                raise RuntimeError("stream closed while reading")  # like httpx
+            yield c
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def api_error(status: int, message: str = "error"):
+    """A real openai.APIStatusError subclass instance for an HTTP status."""
+    import httpx2
+    import openai
+
+    req = httpx2.Request("POST", "https://api.deepseek.com/chat/completions")
+    body = {"message": f"{message} (request_id: abc)", "type": "x", "code": "x"}
+    resp = httpx2.Response(status, request=req, json=body)
+    cls = {401: openai.AuthenticationError, 429: openai.RateLimitError,
+           400: openai.BadRequestError}.get(status, openai.APIStatusError)
+    return cls(f"Error code: {status}", response=resp, body=body)
+
+
+class FakeSdk:
+    """Stands in for openai.OpenAI. ``replies``: list of answers (str = split into word
+    chunks, list = raw chunks, Exception = raised by create)."""
+
+    def __init__(self, replies=None, delay: float = 0.0, models=("deepseek-flash",
+                 "deepseek-v4-pro"), balance=None, list_error=None) -> None:
+        self.replies = list(replies or [])
+        self.delay = delay
+        self.requests: list[dict] = []
+        self.streams: list[FakeChatStream] = []
+        self._models = models
+        self._balance = balance if balance is not None else {
+            "is_available": True,
+            "balance_infos": [{"currency": "USD", "total_balance": "5.00"}]}
+        self._list_error = list_error
+        self.models = _Obj(list=self._list_models)
+        self.chat = _Obj(completions=_Obj(create=self._create))
+
+    def _list_models(self):
+        if self._list_error is not None:
+            raise self._list_error
+        return [_Obj(id=m) for m in self._models]
+
+    def get(self, path, cast_to=object):
+        if self._list_error is not None:
+            raise self._list_error
+        return self._balance
+
+    def _create(self, **kw):
+        self.requests.append(kw)
+        reply = self.replies.pop(0) if self.replies else "Fine answer."
+        if isinstance(reply, Exception):
+            raise reply
+        if isinstance(reply, str):
+            words = reply.split(" ")
+            reply = [chunk(w + (" " if i < len(words) - 1 else ""))
+                     for i, w in enumerate(words)]
+        stream = FakeChatStream(reply, self.delay)
+        self.streams.append(stream)
+        return stream
+
+
+def fake_client_factory(sdk: FakeSdk, created: list | None = None):
+    from interview_assistant.llm.deepseek import DeepSeekClient
+
+    def factory(api_key, base_url):
+        if created is not None:
+            created.append(api_key)
+        return DeepSeekClient(api_key, base_url, sdk_client=sdk)
+
+    return factory

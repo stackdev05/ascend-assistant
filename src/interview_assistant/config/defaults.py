@@ -10,6 +10,7 @@ KEYRING_API_KEY_USER = "deepseek_api_key"
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_LLM_MODEL = "deepseek-flash"
+KNOWN_LLM_MODELS = ("deepseek-flash", "deepseek-v4-pro")  # Test Connection lists the live set
 
 ASR_MODELS = ("small.en", "base.en")  # small.en = accurate (default), base.en = ~3x faster
 DEFAULT_ASR_MODEL = "small.en"

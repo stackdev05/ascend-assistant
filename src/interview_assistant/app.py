@@ -17,6 +17,9 @@ from .config import settings as settings_mod
 from .config.settings import Settings
 from .core.health import SOURCE_LABELS, HealthInputs, HealthMonitor
 from .core.transcript import Segment, TranscriptStore
+from .llm.context import build_messages
+from .llm.deepseek import ErrorKind, LlmError
+from .llm.worker import AnswerRequest, LlmWorker
 from .ui.main_window import MainWindow
 from .ui.settings_panel import SettingsPanel
 from .ui.theme import apply_theme
@@ -29,7 +32,8 @@ NOTICE_S = 6.0  # how long "microphone switched to …" stays next to the status
 class App(QObject):
     def __init__(self, qapp: QApplication, settings: Settings,
                  settings_path: Path | None = None, capture: AudioCapture | None = None,
-                 transcription: TranscriptionService | None = None) -> None:
+                 transcription: TranscriptionService | None = None,
+                 llm: LlmWorker | None = None) -> None:
         super().__init__()
         self.qapp = qapp
         self.settings = settings
@@ -37,7 +41,7 @@ class App(QObject):
         self.paused = False
         self._closing = False
         self._has_key = secrets.get_api_key() is not None
-        self.key_rejected = False  # set by phase 5 when DeepSeek answers 401
+        self.key_rejected = False  # DeepSeek answered 401/403 to the stored key
         self._notice: tuple[str, float] = ("", 0.0)
         self._devices_in_use: dict[str, str] = {}
         self.transcript = TranscriptStore()
@@ -62,6 +66,15 @@ class App(QObject):
                                     parent=self)
         self.health.changed.connect(self.window.set_health)
 
+        self.llm = llm or LlmWorker(parent=self)
+        self.llm.delta.connect(self._on_answer_delta)
+        self.llm.finished.connect(self._on_answer_finished)
+        self.llm.failed.connect(self._on_answer_failed)
+        self._answer_gen = 0
+        self._last_answer = ""
+        self._request_key: str | None = None
+        self._rejected_key: str | None = None
+
         w = self.window
         w.settings_requested.connect(self.open_settings)
         w.clear_answer_requested.connect(self.clear_answer)
@@ -69,7 +82,7 @@ class App(QObject):
         w.pause_toggled.connect(self.set_paused)
         w.privacy_toggled.connect(self.set_privacy)
         w.suggest_requested.connect(self.suggest)
-        w.regenerate_requested.connect(self.suggest)
+        w.regenerate_requested.connect(self.regenerate)
         w.closing.connect(self.save_settings)
 
         self._on_audio_status()
@@ -85,6 +98,7 @@ class App(QObject):
         self._closing = True  # components stopping now is not a status change
         self.health.stop()
         self.save_settings()
+        self.llm.cancel()
         self.capture.stop()
         self.transcription.stop()
 
@@ -98,13 +112,65 @@ class App(QObject):
 
     # --- actions -----------------------------------------------------------------------------
     def suggest(self) -> None:
-        # Phase 5 replaces this with the streaming DeepSeek request.
-        if not secrets.get_api_key():
-            self.window.answer.show_error("DeepSeek API key not set. Add it in Settings (⚙).")
+        self._request_answer(regenerate=False)
+
+    def regenerate(self) -> None:
+        self._request_answer(regenerate=True)
+
+    def _request_answer(self, regenerate: bool) -> None:
+        """Stream a suggestion for the latest question; replaces any answer in progress."""
+        answer = self.window.answer
+        key = secrets.get_api_key()
+        if not key:
+            self.llm.cancel()
+            answer.show_error("DeepSeek API key not set. Add it in Settings (⚙).")
             return
-        self.window.answer.show_error("Answer generation is added in a later build.")
+        segments = self.transcript.snapshot()
+        if not segments:
+            self.llm.cancel()
+            answer.show_error("Nothing has been transcribed yet. Suggestions are based on "
+                              "the live transcript.")
+            return
+        llm = self.settings.llm
+        avoid = self._last_answer if regenerate else ""
+        messages = build_messages(llm.system_prompt, segments, minutes=llm.context_minutes,
+                                  max_chars=llm.max_context_chars, avoid=avoid)
+        answer.begin()
+        self._request_key = key
+        self._answer_gen = self.llm.request(
+            key, llm.base_url, AnswerRequest(messages, llm.model, llm.max_tokens,
+                                             llm.temperature))
+        log.info("llm: request %d (%s, %d transcript lines)", self._answer_gen,
+                 "regenerate" if regenerate else "suggest", len(segments))
+
+    def _on_answer_delta(self, gen: int, text: str) -> None:
+        if gen == self._answer_gen:
+            self.window.answer.append_delta(text)
+
+    def _on_answer_finished(self, gen: int, text: str) -> None:
+        if gen != self._answer_gen:
+            return
+        self._last_answer = text
+        self.window.answer.finish()
+        self._set_key_rejected(False)
+
+    def _on_answer_failed(self, gen: int, err: LlmError) -> None:
+        if gen != self._answer_gen:
+            return
+        self.window.answer.show_error(err.message)
+        if err.kind is ErrorKind.AUTH:
+            self._rejected_key = self._request_key
+            self._set_key_rejected(True)
+        elif err.kind is not ErrorKind.NETWORK and err.kind is not ErrorKind.TIMEOUT:
+            self._set_key_rejected(False)  # the server accepted the key
+
+    def _set_key_rejected(self, rejected: bool) -> None:
+        if rejected != self.key_rejected:
+            self.key_rejected = rejected
+            self.refresh_health()
 
     def clear_answer(self) -> None:
+        self.llm.cancel()
         self.window.answer.clear()
 
     def clear_transcript(self) -> None:
@@ -130,7 +196,7 @@ class App(QObject):
 
     def open_settings(self) -> None:
         panel = SettingsPanel(self.settings, self.window, capture=self.capture,
-                              transcription=self.transcription)
+                              transcription=self.transcription, llm=self.llm)
         panel.saved.connect(self._on_settings_saved)
         panel.exec()
         panel.deleteLater()
@@ -145,7 +211,10 @@ class App(QObject):
             apply_theme(self.qapp, new.display.font_size)
         self.capture.apply_settings(new.audio)
         self.transcription.apply_settings(new.asr)
-        self._has_key = secrets.get_api_key() is not None
+        key = secrets.get_api_key()
+        if self.key_rejected and key != self._rejected_key:
+            self.key_rejected = False  # a different key gets a fresh chance
+        self._has_key = key is not None
         self.save_settings()
         self.refresh_health()
 

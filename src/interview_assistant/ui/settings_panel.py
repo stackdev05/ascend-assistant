@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import os
+import threading
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -29,14 +31,20 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..audio.capture import SourceState
-from ..config import paths
+from ..config import paths, secrets
 from ..config.defaults import (
     APP_DISPLAY_NAME,
     ASR_MODELS,
+    DEEPSEEK_BASE_URL,
     DEFAULT_ASR_MODEL,
+    DEFAULT_LLM_MODEL,
     DEFAULT_SYSTEM_PROMPT,
+    KNOWN_LLM_MODELS,
 )
-from ..config.settings import Settings
+from ..config.settings import LlmSettings, Settings
+from ..core.health import Status
+from ..llm.deepseek import DeepSeekClient, LlmError
+from .theme import COLORS, STATUS_COLORS
 from .widgets.level_meter import LevelMeter
 
 
@@ -60,6 +68,132 @@ class PlaceholderSection(Section):
         lbl.setObjectName("muted")
         lbl.setWordWrap(True)
         lay.addWidget(lbl)
+
+
+class ApiSection(Section):
+    title = "API"
+    _tested = Signal(object)  # (ok, message, models) from the test thread
+
+    def __init__(self, llm=None) -> None:
+        super().__init__()
+        self._llm = llm
+        self._original_key = ""
+        self._base_url = DEEPSEEK_BASE_URL
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_edit.setPlaceholderText("sk-…")
+        self.show_key = QCheckBox("Show")
+        self.show_key.toggled.connect(lambda on: self.key_edit.setEchoMode(
+            QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
+        key_row = QHBoxLayout()
+        key_row.addWidget(self.key_edit, 1)
+        key_row.addWidget(self.show_key)
+
+        self.model_combo = QComboBox()
+        self.model_combo.setEditable(True)
+        self.context_min = QSpinBox()
+        self.context_min.setRange(1, 60)
+        self.context_min.setSuffix(" min")
+        self.context_min.setToolTip("How much of the recent transcript is sent with each "
+                                    "request. More context costs more tokens.")
+        grid.addWidget(QLabel("API key"), 0, 0)
+        grid.addLayout(key_row, 0, 1)
+        grid.addWidget(QLabel("Model"), 1, 0)
+        grid.addWidget(self.model_combo, 1, 1)
+        grid.addWidget(QLabel("Transcript sent"), 2, 0)
+        grid.addWidget(self.context_min, 2, 1)
+        lay.addLayout(grid)
+
+        row = QHBoxLayout()
+        self.test_btn = QPushButton("Test Connection")
+        self.test_btn.clicked.connect(self._test)
+        self.result = QLabel()
+        self.result.setWordWrap(True)
+        row.addWidget(self.test_btn)
+        row.addWidget(self.result, 1)
+        lay.addLayout(row)
+        hint = QLabel("The key is stored in Windows Credential Manager, never in settings "
+                      "files or logs. Answers need credit on your DeepSeek account.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        self._tested.connect(self._show_result)
+
+    def load(self, settings: Settings) -> None:
+        self._original_key = secrets.get_api_key() or ""
+        self.key_edit.setText(self._original_key)
+        self._base_url = settings.llm.base_url
+        self._set_models([settings.llm.model], settings.llm.model)
+        self.context_min.setValue(settings.llm.context_minutes)
+
+    def apply(self, settings: Settings) -> None:
+        settings.llm.model = self.model_combo.currentText().strip() or DEFAULT_LLM_MODEL
+        settings.llm.context_minutes = self.context_min.value()
+        key = self.key_edit.text().strip()
+        if key != self._original_key:
+            secrets.set_api_key(key)  # empty = remove
+            self._original_key = key
+
+    def reset_defaults(self) -> None:  # the key is deliberately kept
+        self._set_models([], DEFAULT_LLM_MODEL)
+        self.context_min.setValue(LlmSettings().context_minutes)
+
+    def _set_models(self, models: list[str], selected: str) -> None:
+        names = list(dict.fromkeys([*models, *KNOWN_LLM_MODELS, selected]))
+        self.model_combo.clear()
+        self.model_combo.addItems(names)
+        self.model_combo.setCurrentText(selected)
+
+    def _test(self) -> None:
+        key = self.key_edit.text().strip()
+        if not key:
+            self._show_result((False, "Enter an API key first.", []))
+            return
+        self.test_btn.setEnabled(False)
+        self.result.setStyleSheet(f"color: {COLORS['muted']}")
+        self.result.setText("Testing…")
+        factory = self._llm._factory if self._llm is not None else DeepSeekClient
+        base_url = self._base_url
+
+        def run() -> None:
+            try:
+                client = factory(key, base_url)
+                models = client.list_models()
+                bal = client.balance()
+            except LlmError as e:
+                outcome = (False, e.message, [])
+            except Exception as e:  # noqa: BLE001
+                outcome = (False, f"Test failed: {type(e).__name__}", [])
+            else:
+                msg = f"✓ Connected · {len(models)} models"
+                if bal is not None:
+                    msg += f" · balance {bal.text}"
+                    if not bal.available:
+                        msg += ". The balance is empty: answers will fail until you add credit."
+                outcome = (True, msg, models) if bal is None or bal.available else (
+                    None, msg, models)
+            try:
+                self._tested.emit(outcome)
+            except RuntimeError:  # panel closed meanwhile
+                pass
+
+        threading.Thread(target=run, name="llm-test", daemon=True).start()
+
+    def _show_result(self, outcome) -> None:
+        ok, msg, models = outcome
+        self.test_btn.setEnabled(True)
+        color = {True: STATUS_COLORS[Status.LISTENING], None: STATUS_COLORS[Status.PAUSED],
+                 False: STATUS_COLORS[Status.ERROR]}[ok]
+        self.result.setStyleSheet(f"color: {color}")
+        self.result.setText(msg if ok is not False else f"✗ {msg}")
+        if models:
+            self._set_models(models, self.model_combo.currentText().strip()
+                             or DEFAULT_LLM_MODEL)
 
 
 class PromptSection(Section):
@@ -326,15 +460,14 @@ class SettingsPanel(QDialog):
     saved = Signal(object)  # Settings
 
     def __init__(self, settings: Settings, parent: QWidget | None = None,
-                 capture=None, transcription=None) -> None:
+                 capture=None, transcription=None, llm=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setModal(True)
         self._settings = copy.deepcopy(settings)
 
         self.sections: list[Section] = [
-            PlaceholderSection("API", "DeepSeek API key, model and Test Connection are added "
-                                      "in a later build."),
+            ApiSection(llm),
             PromptSection(),
             AudioSection(capture),
             TranscriptionSection(transcription),

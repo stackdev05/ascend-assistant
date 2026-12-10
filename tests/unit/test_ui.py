@@ -301,3 +301,151 @@ def test_dead_asr_worker_is_restarted(qtbot, qapp, tmp_path):
         assert service._worker.thread_running
     finally:
         service.stop()
+
+
+# --- phase 5: suggested answers -----------------------------------------------------------------
+def _llm_app(qapp, tmp_path, sdk, with_transcript=True):
+    from interview_assistant.asr.transcriber import Transcript
+    from interview_assistant.llm.worker import LlmWorker
+    from tests.fakes import fake_client_factory
+
+    app = App(qapp, sm.Settings(), tmp_path / "s.json", transcription=_service(),
+              llm=LlmWorker(fake_client_factory(sdk)))
+    if with_transcript:
+        app.transcription.transcript.emit(Transcript(
+            "loopback", "What is your biggest strength?", datetime.now(), 2.0, 0.5, 1.0))
+    return app
+
+
+def test_suggest_streams_answer_from_transcript(qtbot, qapp, tmp_path, memory_keyring):
+    from tests.fakes import FakeSdk
+
+    secrets.set_api_key("sk-fake0000test1111beef")
+    sdk = FakeSdk(["**Strength:** I simplify hard problems."], delay=0.01)
+    app = _llm_app(qapp, tmp_path, sdk)
+    qtbot.addWidget(app.window)
+    app.window.suggest_btn.click()
+    assert app.window.answer.streaming
+    qtbot.waitUntil(lambda: not app.window.answer.streaming, timeout=3000)
+    assert app.window.answer.plain_text() == "**Strength:** I simplify hard problems."
+    req = sdk.requests[0]
+    assert req["model"] == "deepseek-flash"
+    assert req["messages"][0]["content"] == app.settings.llm.system_prompt
+    assert "Interviewer: What is your biggest strength?" in req["messages"][1]["content"]
+
+    app.window.regen_btn.click()
+    qtbot.waitUntil(lambda: len(sdk.requests) == 2 and not app.window.answer.streaming,
+                    timeout=3000)
+    assert sdk.requests[1]["messages"][1]["content"].endswith(
+        "**Strength:** I simplify hard problems.")
+
+
+def test_suggest_without_transcript_or_key_explains(qtbot, qapp, tmp_path, memory_keyring):
+    from tests.fakes import FakeSdk
+
+    sdk = FakeSdk()
+    app = _llm_app(qapp, tmp_path, sdk, with_transcript=False)
+    qtbot.addWidget(app.window)
+    app.suggest()
+    assert "API key not set" in app.window.answer._error.text()
+    secrets.set_api_key("sk-fake0000test1111beef")
+    app.suggest()
+    assert "Nothing has been transcribed yet" in app.window.answer._error.text()
+    assert sdk.requests == []
+
+
+def test_balance_error_shows_banner_keeps_status(qtbot, qapp, tmp_path, memory_keyring):
+    from tests.fakes import FakeSdk, api_error
+
+    secrets.set_api_key("sk-fake0000test1111beef")
+    app = _llm_app(qapp, tmp_path, FakeSdk([api_error(402)]))
+    qtbot.addWidget(app.window)
+    app.suggest()
+    qtbot.waitUntil(lambda: app.window.answer._error.isVisibleTo(app.window), timeout=3000)
+    assert "balance is empty" in app.window.answer._error.text()
+    assert not app.key_rejected
+
+
+def test_rejected_key_turns_status_red_until_key_changes(qtbot, qapp, tmp_path,
+                                                         memory_keyring):
+    from tests.fakes import FakeSdk, api_error
+
+    secrets.set_api_key("sk-fake0000test1111beef")
+    app = _llm_app(qapp, tmp_path, FakeSdk([api_error(401)]))
+    qtbot.addWidget(app.window)
+    app.suggest()
+    qtbot.waitUntil(lambda: app.key_rejected, timeout=3000)
+    report = app.window.status_pill.report
+    assert report.status is Status.ERROR and "API key rejected" in report.message
+    app._on_settings_saved(sm.Settings())  # saved without changing the key: still rejected
+    assert app.key_rejected
+    secrets.set_api_key("sk-fake0000test2222beef")
+    app._on_settings_saved(sm.Settings())
+    assert not app.key_rejected
+
+
+def test_clear_cancels_streaming(qtbot, qapp, tmp_path, memory_keyring):
+    from tests.fakes import FakeSdk
+
+    secrets.set_api_key("sk-fake0000test1111beef")
+    sdk = FakeSdk(["word " * 60], delay=0.02)
+    app = _llm_app(qapp, tmp_path, sdk)
+    qtbot.addWidget(app.window)
+    app.suggest()
+    qtbot.waitUntil(lambda: app.window.answer.plain_text() != "", timeout=3000)
+    app.window.clear_btn.click()
+    qtbot.wait(150)
+    assert app.window.answer.plain_text() == "" and not app.window.answer.streaming
+    qtbot.waitUntil(lambda: sdk.streams[0].closed, timeout=2000)
+
+
+def test_api_section_saves_key_and_tests_connection(qtbot, qapp, tmp_path, memory_keyring):
+    from interview_assistant.llm.worker import LlmWorker
+    from interview_assistant.ui.settings_panel import ApiSection
+    from tests.fakes import FakeSdk, fake_client_factory
+
+    secrets.set_api_key("sk-fake0000test1111beef")
+    sdk = FakeSdk(models=("deepseek-flash", "deepseek-v4-pro", "deepseek-new"),
+                  balance={"is_available": False,
+                           "balance_infos": [{"currency": "USD", "total_balance": "0.00"}]})
+    sec = ApiSection(LlmWorker(fake_client_factory(sdk)))
+    qtbot.addWidget(sec)
+    s = sm.Settings()
+    sec.load(s)
+    from PySide6.QtWidgets import QLineEdit
+
+    assert sec.key_edit.echoMode() is QLineEdit.EchoMode.Password
+    sec.show_key.setChecked(True)
+    assert sec.key_edit.echoMode() is QLineEdit.EchoMode.Normal
+    sec.test_btn.click()
+    qtbot.waitUntil(lambda: sec.test_btn.isEnabled(), timeout=3000)
+    assert "Connected" in sec.result.text() and "USD 0.00" in sec.result.text()
+    assert "balance is empty" in sec.result.text()
+    models = [sec.model_combo.itemText(i) for i in range(sec.model_combo.count())]
+    assert "deepseek-new" in models
+    sec.model_combo.setCurrentText("deepseek-v4-pro")
+    sec.key_edit.setText("  sk-fake0000test2222beef ")
+    sec.context_min.setValue(5)
+    sec.apply(s)
+    assert s.llm.model == "deepseek-v4-pro" and s.llm.context_minutes == 5
+    assert secrets.get_api_key() == "sk-fake0000test2222beef"
+    assert "sk-" not in sm.Settings.to_dict(s).__repr__()
+    sec.reset_defaults()
+    assert sec.model_combo.currentText() == "deepseek-flash"
+    assert sec.key_edit.text().strip() == "sk-fake0000test2222beef"  # key kept
+
+
+def test_api_section_test_failure(qtbot, memory_keyring):
+    from interview_assistant.llm.worker import LlmWorker
+    from interview_assistant.ui.settings_panel import ApiSection
+    from tests.fakes import FakeSdk, api_error, fake_client_factory
+
+    sec = ApiSection(LlmWorker(fake_client_factory(FakeSdk(list_error=api_error(401)))))
+    qtbot.addWidget(sec)
+    sec.load(sm.Settings())
+    sec.test_btn.click()
+    assert sec.result.text() == "✗ Enter an API key first."
+    sec.key_edit.setText("sk-fake0000test1111beef")
+    sec.test_btn.click()
+    qtbot.waitUntil(lambda: sec.test_btn.isEnabled(), timeout=3000)
+    assert sec.result.text().startswith("✗ DeepSeek rejected the API key")
