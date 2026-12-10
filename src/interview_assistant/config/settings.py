@@ -62,11 +62,10 @@ class AsrSettings:
 
 @dataclass
 class DisplaySettings:
-    always_on_top: bool = False
-    opacity: float = 1.0  # 0.3..1.0
+    always_on_top: bool = False  # normal window (the compact window is always on top)
+    opacity: float = 0.9  # compact window opacity, 0.3..1.0
     font_size: int = 10  # points
     compact_mode: bool = False
-    privacy_mode: bool = False
 
 
 @dataclass
@@ -139,6 +138,9 @@ def _type_ok(hint, value) -> bool:
 
 def _migrate(s: Settings, raw: dict) -> None:
     """Upgrade older schema versions in place. Add steps as the schema evolves."""
+    display = raw.get("display") if isinstance(raw, dict) else None
+    if isinstance(display, dict) and display.get("privacy_mode") is True:
+        s.display.compact_mode = True  # "privacy mode" was renamed to compact mode
     s.schema_version = SCHEMA_VERSION
 
 

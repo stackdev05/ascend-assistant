@@ -22,12 +22,22 @@ def test_roundtrip(tmp_path):
     s = sm.Settings()
     s.llm.system_prompt = "Be brief."
     s.display.opacity = 0.75
-    s.display.privacy_mode = True
+    s.display.compact_mode = True
+    s.display.always_on_top = True
+    s.window.compact_geometry = "AdnQywADAAA="
     s.audio.mic_device = "Headset Mic"
     s.hotkeys["suggest"] = "Ctrl+Alt+Q"
     s.window.settings_panel_size = [600, 700]
     sm.save(s, p)
     assert sm.load(p) == s
+
+
+def test_old_privacy_mode_becomes_compact_mode():
+    s = sm.Settings.from_dict({"display": {"privacy_mode": True, "opacity": 0.1}})
+    assert s.display.compact_mode is True
+    assert s.display.opacity == 0.3  # clamped
+    assert sm.Settings.from_dict({"display": {"privacy_mode": False}}).display.compact_mode \
+        is False
 
 
 def test_save_is_atomic_and_leaves_no_temp_files(tmp_path):

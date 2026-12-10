@@ -50,18 +50,13 @@ QPushButton#primary {
 QPushButton#primary:hover { background-color: #3d6fe6; }
 QPushButton#primary:disabled { background-color: #2a3550; color: #8b8e96; }
 
-/* Privacy badge (checkable button) */
-QPushButton#privacyBadge {
-    font-weight: 600;
-    padding: 3px 8px;
+/* Compact-mode toggle in the header */
+QPushButton#compactToggle {
+    padding: 2px 8px;
     border-radius: 10px;
     color: #8b8e96;
 }
-QPushButton#privacyBadge:checked {
-    background-color: #1f4a2e;
-    border-color: #3ecf6e;
-    color: #3ecf6e;
-}
+QPushButton#compactToggle:checked { color: #dcdde1; border-color: #4f8cff; }
 
 /* Splitter handle */
 QSplitter::handle { background-color: #1e1f22; }

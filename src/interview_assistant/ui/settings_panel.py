@@ -2,7 +2,6 @@
 
 Each section implements load(settings) / apply(settings) / reset_defaults(). The panel edits
 a copy of the settings; Save emits saved(Settings) with the edited copy, Cancel discards it.
-Later phases replace the placeholder sections with real ones.
 """
 
 from __future__ import annotations
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -59,18 +59,6 @@ class Section(QWidget):
     def apply(self, settings: Settings) -> None: ...
 
     def reset_defaults(self) -> None: ...
-
-
-class PlaceholderSection(Section):
-    def __init__(self, title: str, note: str) -> None:
-        super().__init__()
-        self.title = title
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lbl = QLabel(note)
-        lbl.setObjectName("muted")
-        lbl.setWordWrap(True)
-        lay.addWidget(lbl)
 
 
 class ApiSection(Section):
@@ -534,6 +522,62 @@ class AboutSection(Section):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
+class DisplaySection(Section):
+    title = "Display"
+
+    def __init__(self) -> None:
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+
+        self.font_size = QSpinBox()
+        self.font_size.setRange(8, 20)
+        self.font_size.setSuffix(" pt")
+        self.on_top = QCheckBox("Keep the full window on top of other apps")
+        self.compact = QCheckBox("Compact window")
+        self.compact.setToolTip("Small window, always on top: the answer plus the last few "
+                                "transcript lines. Also switched by the ⤡ button.")
+        self.opacity = QSlider(Qt.Orientation.Horizontal)
+        self.opacity.setRange(30, 100)
+        self.opacity.setSingleStep(5)
+        self.opacity.setPageStep(10)
+        self.opacity_lbl = QLabel()
+        self.opacity_lbl.setMinimumWidth(self.opacity_lbl.fontMetrics().horizontalAdvance("100%")
+                                         + 4)
+        self.opacity.valueChanged.connect(lambda v: self.opacity_lbl.setText(f"{v}%"))
+        opacity_row = QHBoxLayout()
+        opacity_row.addWidget(self.opacity, 1)
+        opacity_row.addWidget(self.opacity_lbl)
+
+        grid.addWidget(QLabel("Font size"), 0, 0)
+        grid.addWidget(self.font_size, 0, 1)
+        grid.addWidget(self.on_top, 1, 0, 1, 2)
+        grid.addWidget(self.compact, 2, 0, 1, 2)
+        grid.addWidget(QLabel("Compact opacity"), 3, 0)
+        grid.addLayout(opacity_row, 3, 1)
+        lay.addLayout(grid)
+
+    def load(self, settings: Settings) -> None:
+        d = settings.display
+        self.font_size.setValue(d.font_size)
+        self.on_top.setChecked(d.always_on_top)
+        self.compact.setChecked(d.compact_mode)
+        self.opacity.setValue(round(d.opacity * 100))
+        self.opacity_lbl.setText(f"{self.opacity.value()}%")
+
+    def apply(self, settings: Settings) -> None:
+        d = settings.display
+        d.font_size = self.font_size.value()
+        d.always_on_top = self.on_top.isChecked()
+        d.compact_mode = self.compact.isChecked()
+        d.opacity = self.opacity.value() / 100
+
+    def reset_defaults(self) -> None:
+        self.load(Settings())
+
+
 class SettingsPanel(QDialog):
     saved = Signal(object)  # Settings
 
@@ -550,9 +594,7 @@ class SettingsPanel(QDialog):
             AudioSection(capture),
             TranscriptionSection(transcription),
             HotkeysSection(hotkeys),
-            PlaceholderSection("Display & Privacy", "Privacy mode, always-on-top, opacity, "
-                                                    "font size and compact mode are added in a "
-                                                    "later build."),
+            DisplaySection(),
             AboutSection(),
         ]
 

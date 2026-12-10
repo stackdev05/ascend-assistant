@@ -6,7 +6,7 @@ import logging
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QObject, QRect, Qt
 from PySide6.QtWidgets import QApplication
 
 from .asr.service import TranscriptionService
@@ -49,11 +49,15 @@ class App(QObject):
         self._notice: tuple[str, float] = ("", 0.0)
         self._devices_in_use: dict[str, str] = {}
         self.transcript = TranscriptStore()
+        # In-session geometry per mode (compact?) -> rect. Qt's restoreGeometry() loses the
+        # frame size right after a frameless <-> framed switch, so switches use these rects;
+        # the saved blobs are for the next start.
+        self._mode_rects: dict[bool, QRect] = {}
 
         apply_theme(qapp, settings.display.font_size)
         self.window = MainWindow()
-        self.window.restore_state(settings.window)
-        self.window.set_privacy(settings.display.privacy_mode)
+        self.window.restore_splitter_b64(settings.window.splitter)
+        self._apply_window_mode(restore_geometry=True)
 
         self.capture = capture or AudioCapture(settings.audio)
         self.capture.level.connect(self.window.set_level)
@@ -88,7 +92,7 @@ class App(QObject):
         w.clear_answer_requested.connect(self.clear_answer)
         w.clear_transcript_requested.connect(self.clear_transcript)
         w.pause_toggled.connect(self.set_paused)
-        w.privacy_toggled.connect(self.set_privacy)
+        w.compact_toggled.connect(self.set_compact)
         w.suggest_requested.connect(self.suggest)
         w.regenerate_requested.connect(self.regenerate)
         w.closing.connect(self.save_settings)
@@ -142,7 +146,10 @@ class App(QObject):
         """Ctrl+Shift+H: minimize if visible, otherwise bring back. Listening continues."""
         w = self.window
         if w.isVisible() and not w.isMinimized():
-            w.showMinimized()
+            if w.compact:
+                w.hide()  # frameless tool-like window: hiding is instant and leaves no button
+            else:
+                w.showMinimized()
         else:
             self.activate()
 
@@ -232,11 +239,41 @@ class App(QObject):
         log.info("listening %s", "paused" if paused else "resumed")
         self.refresh_health()
 
-    def set_privacy(self, enabled: bool) -> None:
-        # Phase 7 applies the compact / on-top / opacity layout; phase 1 persists the choice.
-        self.settings.display.privacy_mode = enabled
-        self.window.set_privacy(enabled)
+    # --- window mode ------------------------------------------------------------------------
+    def set_compact(self, on: bool) -> None:
+        """Switch between the full window and the compact one; each keeps its own geometry."""
+        if on == self.window.compact:
+            return
+        self._store_geometry()
+        self.settings.display.compact_mode = on
+        self._apply_window_mode(restore_geometry=True)
+        log.info("window: %s mode", "compact" if on else "normal")
         self.save_settings()
+
+    def _apply_window_mode(self, restore_geometry: bool = False) -> None:
+        d = self.settings.display
+        self.window.set_window_mode(d.compact_mode, d.opacity, d.always_on_top,
+                                    self._restore_geometry if restore_geometry else None)
+
+    def _store_geometry(self) -> None:
+        state, w = self.settings.window, self.window
+        self._mode_rects[w.compact] = QRect(w.geometry())
+        if w.compact:
+            state.compact_geometry = w.geometry_b64()
+        else:
+            state.geometry = w.geometry_b64()
+            state.splitter = w.splitter_b64()  # compact squeezes the transcript: not saved
+
+    def _restore_geometry(self) -> None:
+        state, w = self.settings.window, self.window
+        rect = self._mode_rects.get(w.compact)
+        if rect is not None:
+            w.setGeometry(rect)
+        elif w.compact:
+            if not w.restore_geometry_b64(state.compact_geometry):
+                w.place_compact_default()
+        elif not w.restore_geometry_b64(state.geometry):
+            w.resize(460, 720)
 
     def open_settings(self) -> None:
         panel = SettingsPanel(self.settings, self.window, capture=self.capture,
@@ -251,10 +288,15 @@ class App(QObject):
         new.window = self.settings.window  # window geometry is owned by the main window
         new.window.settings_panel_size = panel_size
         font_changed = new.display.font_size != self.settings.display.font_size
+        compact_changed = new.display.compact_mode != self.settings.display.compact_mode
+        if compact_changed:
+            self._store_geometry()  # into the slot of the mode being left
         old_hotkeys = dict(self.settings.hotkeys)
         self.settings = new
         if font_changed:
             apply_theme(self.qapp, new.display.font_size)
+        # on-top / opacity / compact, and re-fits to the new font
+        self._apply_window_mode(restore_geometry=compact_changed)
         self.capture.apply_settings(new.audio)
         self.transcription.apply_settings(new.asr)
         if new.hotkeys != old_hotkeys and self._started and not self._closing:
@@ -267,7 +309,7 @@ class App(QObject):
         self.refresh_health()
 
     def save_settings(self) -> None:
-        self.window.save_state(self.settings.window)
+        self._store_geometry()
         try:
             settings_mod.save(self.settings, self._settings_path)
         except OSError as e:

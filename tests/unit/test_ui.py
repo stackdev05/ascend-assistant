@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 
 from interview_assistant.app import App
@@ -7,7 +8,11 @@ from interview_assistant.config import secrets
 from interview_assistant.config import settings as sm
 from interview_assistant.core.health import Status
 from interview_assistant.ui.main_window import MainWindow
-from interview_assistant.ui.settings_panel import PromptSection, SettingsPanel
+from interview_assistant.ui.settings_panel import (
+    DisplaySection,
+    PromptSection,
+    SettingsPanel,
+)
 
 
 def test_transcript_appends_and_escapes(qtbot):
@@ -70,13 +75,97 @@ def test_status_with_key_and_pause(qtbot, qapp, tmp_path, memory_keyring):
     assert not app.paused and app.window.pause_btn.text() == "Pause"
 
 
-def test_privacy_toggle_persists(qtbot, qapp, tmp_path):
+def test_compact_toggle_switches_layout_and_persists(qtbot, qapp, tmp_path):
+    path = tmp_path / "s.json"
+    app = App(qapp, sm.Settings(), path)
+    w = app.window
+    qtbot.addWidget(w)
+    w.show()
+    w.transcript.append_segment("loopback", datetime(2026, 1, 1, 10, 0, 0), "First question?")
+    w.answer.begin()
+    w.answer.append_delta("Kept answer.")
+    w.answer.finish()
+    w.resize(500, 760)
+    normal_size = w.size()
+
+    w.compact_btn.click()
+    assert w.compact and w.compact_btn.isChecked()
+    flags = w.windowFlags()
+    assert flags & Qt.WindowType.FramelessWindowHint
+    assert flags & Qt.WindowType.WindowStaysOnTopHint
+    assert abs(w.windowOpacity() - 0.9) < 0.01
+    assert w.isVisible() and w.grip.isVisible()
+    assert w.regen_btn.text() == "↻" and w.suggest_btn.text() == "Suggest"
+    assert w.transcript.maximumHeight() < 200
+    assert "First question?" in w.transcript.toPlainText()
+    assert w.answer.plain_text() == "Kept answer."
+    saved = sm.load(path)
+    assert saved.display.compact_mode is True
+    assert saved.window.geometry  # the full window's geometry was remembered
+
+    w.resize(360, 300)
+    w.compact_btn.click()
+    assert not w.compact
+    assert not w.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert not w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    assert w.windowOpacity() == 1.0 and not w.grip.isVisible()
+    assert w.regen_btn.text() == "Regenerate"
+    assert w.size() == normal_size  # each mode keeps its own size
+    saved = sm.load(path)
+    assert saved.display.compact_mode is False and saved.window.compact_geometry
+
+
+def test_compact_mode_restored_on_start(qtbot, qapp, tmp_path):
+    s = sm.Settings()
+    s.display.compact_mode = True
+    s.display.opacity = 0.6
+    app = App(qapp, s, tmp_path / "s.json")
+    qtbot.addWidget(app.window)
+    assert app.window.compact
+    assert abs(app.window.windowOpacity() - 0.6) < 0.01
+    assert app.window.width() <= 400  # default compact size, not the full window
+
+
+def test_compact_pause_label_and_copy_feedback(qtbot, qapp, tmp_path, monkeypatch):
+    clip = FakeClipboard()
+    monkeypatch.setattr(QGuiApplication, "clipboard", staticmethod(lambda: clip))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.set_window_mode(True, 0.8, False)
+    w.set_paused(True)
+    assert w.pause_btn.text() == "▶"
+    w.set_paused(False)
+    assert w.pause_btn.text() == "⏸"
+    w.answer.begin()
+    w.answer.append_delta("x")
+    w.answer.finish()
+    w.copy_btn.click()
+    assert w.copy_btn.text() == "✓"
+    qtbot.waitUntil(lambda: w.copy_btn.text() == "⧉", timeout=2000)
+    w.set_window_mode(False, 0.8, True)
+    assert w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint  # on-top for the full window
+    assert w.windowOpacity() == 1.0  # opacity applies to compact only
+    assert w.copy_btn.text() == "Copy"
+
+
+def test_display_section_applies_live(qtbot, qapp, tmp_path):
     path = tmp_path / "s.json"
     app = App(qapp, sm.Settings(), path)
     qtbot.addWidget(app.window)
-    app.window.privacy_btn.click()
-    assert app.window.privacy_btn.text() == "PRIVACY ON"
-    assert sm.load(path).display.privacy_mode is True
+    panel = SettingsPanel(app.settings, app.window)
+    qtbot.addWidget(panel)
+    panel.saved.connect(app._on_settings_saved)
+    disp = next(s for s in panel.sections if isinstance(s, DisplaySection))
+    assert disp.opacity_lbl.text() == "90%"
+    disp.compact.setChecked(True)
+    disp.opacity.setValue(55)
+    disp.font_size.setValue(12)
+    panel._save()
+    assert app.window.compact
+    assert abs(app.window.windowOpacity() - 0.55) < 0.01
+    saved = sm.load(path)
+    assert saved.display.compact_mode and saved.display.font_size == 12
+    assert abs(saved.display.opacity - 0.55) < 1e-9
 
 
 def test_settings_panel_saves_prompt(qtbot, qapp, tmp_path):
