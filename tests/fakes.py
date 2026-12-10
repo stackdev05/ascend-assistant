@@ -80,10 +80,37 @@ class World:
 
     def unplug(self, name: str) -> None:
         with self.lock:
+            self._unplugged = getattr(self, "_unplugged", []) + [
+                d for d in self.devices if d["name"].startswith(name)]
             self.devices = [d for d in self.devices if not d["name"].startswith(name)]
+
+    def plug(self, name: str) -> None:
+        with self.lock:
+            back = [d for d in getattr(self, "_unplugged", []) if d["name"].startswith(name)]
+            self._unplugged = [d for d in self._unplugged if d not in back]
+            self.devices = sorted(self.devices + back, key=lambda d: d["index"])
 
     def live_streams(self, input_only=True) -> list[FakeStream]:
         return [s for s in self.streams if not s.closed and (s.input or not input_only)]
+
+
+class FakeProbe:
+    """Endpoint watcher stand-in: tests set ``snap`` to simulate Windows device changes."""
+
+    def __init__(self) -> None:
+        from interview_assistant.audio.endpoints import EndpointSnapshot
+
+        self.snap = EndpointSnapshot(("spk",), ("mic",), frozenset({"spk", "mic"}))
+        self.closed = False
+
+    def __call__(self):  # used as probe_factory
+        return self
+
+    def snapshot(self):
+        return self.snap
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class FakePA:

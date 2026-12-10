@@ -192,3 +192,110 @@ def test_keepalive_disabled(qapp):
         assert not [s for s in w.live_streams(input_only=False) if not s.input]
     finally:
         c.stop()
+
+
+# --- following Windows device changes -------------------------------------------------------
+from interview_assistant.audio.capture import SourceStatus, refresh_reason  # noqa: E402
+from interview_assistant.audio.endpoints import EndpointSnapshot  # noqa: E402
+from tests.fakes import FakeProbe  # noqa: E402
+
+SNAP = EndpointSnapshot(("spk",), ("mic",), frozenset({"spk", "mic"}))
+OK = {"mic": SourceStatus(SourceState.RUNNING, "Jack Mic"),
+      "loopback": SourceStatus(SourceState.RUNNING, "Speakers")}
+
+
+@pytest.mark.parametrize("new,settings,status,reason", [
+    (EndpointSnapshot(("spk",), ("usb",), SNAP.active | {"usb"}), AudioSettings(), OK,
+     "default microphone changed"),
+    (EndpointSnapshot(("hp",), ("mic",), SNAP.active | {"hp"}), AudioSettings(), OK,
+     "default speakers changed"),
+    # an explicitly chosen device ignores default changes
+    (EndpointSnapshot(("spk",), ("usb",), SNAP.active | {"usb"}),
+     AudioSettings(mic_device="Jack Mic"), OK, ""),
+    # ...unless it is missing and the default stands in for it
+    (EndpointSnapshot(("spk",), ("usb",), SNAP.active | {"usb"}),
+     AudioSettings(mic_device="Old Mic"),
+     {**OK, "mic": SourceStatus(SourceState.RUNNING, "Jack Mic", fell_back=True)},
+     "default microphone changed"),
+    # a new device while on a stand-in: maybe the saved one is back
+    (EndpointSnapshot(("spk",), ("mic",), SNAP.active | {"old"}),
+     AudioSettings(mic_device="Old Mic"),
+     {**OK, "mic": SourceStatus(SourceState.RUNNING, "Jack Mic", fell_back=True)},
+     "audio device connected"),
+    # a new device while everything is on its chosen device: nothing to do
+    (EndpointSnapshot(("spk",), ("mic",), SNAP.active | {"other"}), AudioSettings(), OK, ""),
+    # a device removed: the stream watchdog handles it
+    (EndpointSnapshot(("spk",), ("mic",), frozenset({"spk"})), AudioSettings(), OK, ""),
+])
+def test_refresh_reason(new, settings, status, reason):
+    assert refresh_reason(SNAP, new, settings, status) == reason
+
+
+@pytest.fixture
+def fast_endpoints(monkeypatch, fast_watchdog):
+    monkeypatch.setattr(cap_mod, "ENDPOINT_POLL_S", 0.05)
+
+
+def test_capture_follows_new_windows_default_mic(qapp, fast_endpoints):
+    world, probe = World(), FakeProbe()
+    c = AudioCapture(AudioSettings(), pa_factory=world.factory, probe_factory=probe)
+    c.start()
+    try:
+        assert wait_until(lambda: running(c, "mic", "loopback"))
+        assert c.status()["mic"].device == "Jack Mic (Realtek)"
+        world.default_input = 1  # user makes the USB headset the default in Windows
+        probe.snap = EndpointSnapshot(("spk",), ("usb",), probe.snap.active | {"usb"})
+        assert wait_until(lambda: c.status()["mic"].device == "Headset Mic (USB)"
+                          and running(c, "mic"))
+    finally:
+        c.stop()
+    assert probe.closed
+
+
+def test_capture_returns_to_saved_device_when_replugged(qapp, fast_endpoints, monkeypatch):
+    monkeypatch.setattr(cap_mod, "MISSING_RETRY_S", 60)  # only the watcher may trigger it
+    world, probe = World(), FakeProbe()
+    world.unplug("Headset Mic")
+    c = AudioCapture(AudioSettings(mic_device="Headset Mic (USB)"), pa_factory=world.factory,
+                     probe_factory=probe)
+    c.start()
+    try:
+        assert wait_until(lambda: running(c, "mic"))
+        st = c.status()["mic"]
+        assert st.fell_back and st.device == "Jack Mic (Realtek)"
+        world.plug("Headset Mic")
+        probe.snap = EndpointSnapshot(("spk",), ("mic",), probe.snap.active | {"usb"})
+        assert wait_until(lambda: c.status()["mic"].device == "Headset Mic (USB)"
+                          and not c.status()["mic"].fell_back)
+    finally:
+        c.stop()
+
+
+def test_explicit_device_ignores_default_change(qapp, fast_endpoints):
+    world, probe = World(), FakeProbe()
+    c = AudioCapture(AudioSettings(mic_device="Jack Mic (Realtek)"), pa_factory=world.factory,
+                     probe_factory=probe)
+    c.start()
+    try:
+        assert wait_until(lambda: running(c, "mic"))
+        opened = len(world.instances)
+        world.default_input = 1
+        probe.snap = EndpointSnapshot(("spk",), ("usb",), probe.snap.active | {"usb"})
+        time.sleep(0.4)
+        assert len(world.instances) == opened  # no PortAudio restart
+        assert c.status()["mic"].device == "Jack Mic (Realtek)"
+    finally:
+        c.stop()
+
+
+def test_watcher_failure_does_not_break_capture(qapp, fast_endpoints):
+    def broken():
+        raise OSError("COM unavailable")
+
+    world = World()
+    c = AudioCapture(AudioSettings(), pa_factory=world.factory, probe_factory=broken)
+    c.start()
+    try:
+        assert wait_until(lambda: running(c, "mic", "loopback"))
+    finally:
+        c.stop()

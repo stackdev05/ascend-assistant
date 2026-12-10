@@ -6,6 +6,9 @@ Threads
   PortAudio callbacks  copy the raw bytes into a bounded queue. Nothing else.
   audio-<source>     per source: downmix -> resample to 16 kHz -> level -> consumers.
 
+  audio-endpoints    polls Windows for default-device changes and newly connected devices
+                     (audio/endpoints.py) and requests a restart when it matters.
+
 A full PortAudio re-initialise is the only way to see added/removed devices, so every
 (re)connect creates a fresh PyAudio instance and republishes the device list.
 
@@ -30,6 +33,7 @@ from PySide6.QtCore import QObject, Signal
 from ..config.settings import AudioSettings
 from . import devices as dev
 from .dsp import Resampler, rms_dbfs, to_mono
+from .endpoints import CoreAudioProbe, EndpointSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -41,8 +45,10 @@ CHECK_INTERVAL_S = 0.5
 BACKOFF_S = (0.5, 1.0, 2.0, 5.0)
 MISSING_RETRY_S = 10.0  # retry interval while a source has no device at all
 LEVEL_INTERVAL_S = 0.05  # meter updates: 20 Hz
+ENDPOINT_POLL_S = 2.0
 
 Consumer = Callable[[str, np.ndarray, float], None]
+ProbeFactory = Callable[[], object]  # -> object with snapshot() and close()
 
 
 class SourceState(Enum):
@@ -61,6 +67,29 @@ class SourceStatus:
     last_frame_age: float | None = None
     drops: int = 0
     error: str = ""
+
+
+def refresh_reason(old: EndpointSnapshot, new: EndpointSnapshot, settings: AudioSettings,
+                   status: dict[str, SourceStatus]) -> str:
+    """Why an endpoint change should reopen capture ('' = it doesn't affect us).
+
+    A source "follows the default" when set to Windows default, or when its saved device is
+    missing and the default stands in. Such a source must move when the default moves. A
+    newly connected device matters when some source is on a stand-in or has no device.
+    """
+    mic, loop = status["mic"], status["loopback"]
+
+    def follows(st: SourceStatus, saved: str) -> bool:
+        return not saved or st.fell_back or st.state is SourceState.NO_DEVICE
+
+    if old.default_capture != new.default_capture and follows(mic, settings.mic_device):
+        return "default microphone changed"
+    if old.default_render != new.default_render and follows(loop, settings.loopback_device):
+        return "default speakers changed"
+    waiting = any(st.fell_back or st.state is SourceState.NO_DEVICE for st in (mic, loop))
+    if new.active - old.active and waiting:
+        return "audio device connected"
+    return ""
 
 
 class _Source:
@@ -137,10 +166,18 @@ class AudioCapture(QObject):
     devices_changed = Signal()
 
     def __init__(self, settings: AudioSettings, pa_factory: Callable[[], object] | None = None,
+                 probe_factory: ProbeFactory | None = None,
                  parent: QObject | None = None) -> None:
+        """probe_factory: endpoint watcher source. Defaults to Windows Core Audio with the
+        real PortAudio; tests passing a fake pa_factory get no watcher unless they pass one."""
         super().__init__(parent)
         self._settings = settings
         self._pa_factory = pa_factory or pyaudio.PyAudio
+        if probe_factory is None and pa_factory is None:
+            probe_factory = CoreAudioProbe
+        self._probe_factory = probe_factory
+        self._watch_thread: threading.Thread | None = None
+        self._watch_stop = threading.Event()
         self._consumers: list[Consumer] = []
         self._lock = threading.Lock()
         self._status = {s: SourceStatus() for s in SOURCES}
@@ -164,13 +201,22 @@ class AudioCapture(QObject):
         self._thread = threading.Thread(target=self._supervise, name="audio-supervisor",
                                         daemon=True)
         self._thread.start()
+        if self._probe_factory is not None:
+            self._watch_stop.clear()
+            self._watch_thread = threading.Thread(target=self._watch_endpoints,
+                                                  name="audio-endpoints", daemon=True)
+            self._watch_thread.start()
 
     def stop(self) -> None:
+        self._watch_stop.set()
         self._stop.set()
         self._restart.set()
         if self._thread:
             self._thread.join(timeout=5.0)
             self._thread = None
+        if self._watch_thread:
+            self._watch_thread.join(timeout=2.0)
+            self._watch_thread = None
         self._set_all(SourceState.STOPPED)
 
     def apply_settings(self, settings: AudioSettings) -> None:
@@ -332,6 +378,35 @@ class AudioCapture(QObject):
             except Exception:  # noqa: BLE001
                 pass
             self._pa = None
+
+    # --- endpoint watcher thread ----------------------------------------------------------
+    def _watch_endpoints(self) -> None:
+        try:
+            probe = self._probe_factory()
+        except Exception:  # noqa: BLE001 - without it, the 2 s watchdog still reconnects
+            log.exception("audio: device watcher unavailable")
+            return
+        failures = 0
+        try:
+            prev = probe.snapshot()
+            while not self._watch_stop.wait(ENDPOINT_POLL_S):
+                try:
+                    snap = probe.snapshot()
+                    failures = 0
+                except Exception:  # noqa: BLE001
+                    failures += 1
+                    if failures == 1:
+                        log.exception("audio: device watcher poll failed")
+                    continue
+                if snap == prev:
+                    continue
+                reason = refresh_reason(prev, snap, self._settings, self.status())
+                prev = snap
+                if reason:
+                    log.info("audio: %s; reopening devices", reason)
+                    self.refresh()
+        finally:
+            probe.close()
 
     # --- processing threads ---------------------------------------------------------------
     def _on_pcm(self, source: str, pcm: np.ndarray) -> None:

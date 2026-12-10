@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import QApplication
 
-from .asr.model_manager import ModelState
 from .asr.service import TranscriptionService
 from .asr.transcriber import Transcript
 from .audio.capture import AudioCapture, SourceState
 from .config import paths, secrets
 from .config import settings as settings_mod
 from .config.settings import Settings
-from .core.health import Check, HealthReport, Status
+from .core.health import SOURCE_LABELS, HealthInputs, HealthMonitor
 from .core.transcript import Segment, TranscriptStore
 from .ui.main_window import MainWindow
 from .ui.settings_panel import SettingsPanel
@@ -23,7 +23,7 @@ from .ui.theme import apply_theme
 
 log = logging.getLogger(__name__)
 
-SOURCE_LABELS = {"mic": "Microphone", "loopback": "Call audio"}
+NOTICE_S = 6.0  # how long "microphone switched to …" stays next to the status
 
 
 class App(QObject):
@@ -35,7 +35,11 @@ class App(QObject):
         self.settings = settings
         self._settings_path = settings_path
         self.paused = False
+        self._closing = False
         self._has_key = secrets.get_api_key() is not None
+        self.key_rejected = False  # set by phase 5 when DeepSeek answers 401
+        self._notice: tuple[str, float] = ("", 0.0)
+        self._devices_in_use: dict[str, str] = {}
         self.transcript = TranscriptStore()
 
         apply_theme(qapp, settings.display.font_size)
@@ -53,10 +57,10 @@ class App(QObject):
         self.transcription.transcript.connect(self._on_transcript)
         self.transcription.status_changed.connect(self.refresh_health)
 
-        # Catches conditions that raise no event (a hung ASR worker); phase 4 extends it.
-        self._health_timer = QTimer(self)
-        self._health_timer.setInterval(1000)
-        self._health_timer.timeout.connect(self.refresh_health)
+        # Re-evaluated on every event and once a second (stalls and hangs raise no event).
+        self.health = HealthMonitor(self._health_inputs, on_tick=self._health_tick,
+                                    parent=self)
+        self.health.changed.connect(self.window.set_health)
 
         w = self.window
         w.settings_requested.connect(self.open_settings)
@@ -75,10 +79,11 @@ class App(QObject):
         self.window.show()
         self.transcription.start()
         self.capture.start()
-        self._health_timer.start()
+        self.health.start()
 
     def shutdown(self) -> None:
-        self._health_timer.stop()
+        self._closing = True  # components stopping now is not a status change
+        self.health.stop()
         self.save_settings()
         self.capture.stop()
         self.transcription.stop()
@@ -156,59 +161,28 @@ class App(QObject):
         for src, st in self.capture.status().items():
             tip = f"{SOURCE_LABELS[src]}: {st.device or '—'} ({st.state.value})"
             self.window.set_meter_state(src, st.state is SourceState.RUNNING, tip)
+            if st.state is SourceState.RUNNING:
+                prev = self._devices_in_use.get(src)
+                if prev and prev != st.device:
+                    self._set_notice(f"{SOURCE_LABELS[src].lower()} switched to {st.device}")
+                    log.info("audio: %s switched from %r to %r", src, prev, st.device)
+                self._devices_in_use[src] = st.device
         self.refresh_health()
 
-    def refresh_health(self) -> None:
-        """Interim status logic; phase 4's HealthMonitor adds per-stream heartbeats to it."""
-        has_key = self._has_key
-        audio = self.capture.status()
-        asr = self.transcription.status()
-        model = asr.model
-        checks = [Check("DeepSeek API key", has_key, "stored" if has_key else "not set")]
-        for src, st in audio.items():
-            detail = st.device or st.state.value
-            if st.fell_back:
-                detail += " (default; saved device missing)"
-            if st.error and st.state is not SourceState.RUNNING:
-                detail += f": {st.error}"
-            checks.append(Check(SOURCE_LABELS[src], st.state is SourceState.RUNNING, detail))
-        model_detail = f"{model.name or self.settings.asr.model} — {model.state.value}"
-        if model.state is ModelState.DOWNLOADING and model.progress is not None:
-            model_detail += f" {model.progress:.0%}"
-        if model.error:
-            model_detail += f": {model.error}"
-        checks.append(Check("Speech model", model.state is ModelState.READY, model_detail))
-        checks.append(Check("Transcriber", asr.worker_alive,
-                            f"running, {asr.backlog} waiting" if asr.worker_alive
-                            else "not running"))
-        checks = tuple(checks)
+    def _set_notice(self, text: str) -> None:
+        self._notice = (text, time.monotonic() + NOTICE_S)
 
-        states = {st.state for st in audio.values()}
-        missing = [SOURCE_LABELS[s] for s, st in audio.items()
-                   if st.state is SourceState.NO_DEVICE]
-        reconnecting = [SOURCE_LABELS[s] for s, st in audio.items()
-                        if st.state is SourceState.RECONNECTING]
-        if self.paused:
-            status, msg = Status.PAUSED, ""
-        elif missing:
-            status, msg = Status.CONFIG_REQUIRED, f"{', '.join(missing)} not found"
-        elif reconnecting:
-            status, msg = Status.ERROR, f"reconnecting {', '.join(reconnecting).lower()}…"
-        elif model.state is ModelState.FAILED:
-            status, msg = Status.ERROR, f"speech model failed ({model.error}); retrying"
-        elif model.state is ModelState.DOWNLOADING:
-            pct = f" {model.progress:.0%}" if model.progress is not None else ""
-            status, msg = Status.INITIALIZING, f"downloading speech model{pct}…"
-        elif not has_key:
-            status, msg = Status.CONFIG_REQUIRED, "API key missing"
-        elif model.state is not ModelState.READY:
-            status, msg = Status.INITIALIZING, f"{model.state.value} speech model…"
-            if model.state is ModelState.IDLE:
-                msg = "loading speech model…"
-        elif states & {SourceState.STARTING, SourceState.STOPPED}:
-            status, msg = Status.INITIALIZING, "starting audio…"
-        elif not asr.worker_alive:
-            status, msg = Status.ERROR, "transcriber stopped"
-        else:
-            status, msg = Status.LISTENING, ""
-        self.window.set_health(HealthReport(status, msg, checks))
+    def _health_inputs(self) -> HealthInputs:
+        notice, until = self._notice
+        return HealthInputs(
+            paused=self.paused, has_key=self._has_key, key_rejected=self.key_rejected,
+            audio=self.capture.status(), keepalive=self.capture.keepalive_active,
+            asr=self.transcription.status(), model_name=self.settings.asr.model,
+            notice=notice if time.monotonic() < until else "")
+
+    def _health_tick(self) -> None:
+        self.transcription.ensure_running()
+
+    def refresh_health(self) -> None:
+        if not self._closing:
+            self.health.refresh()

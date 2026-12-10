@@ -245,3 +245,59 @@ def test_transcription_section_switches_model(qtbot, qapp, tmp_path):
         qtbot.waitUntil(lambda: service.models.model_name == "base.en", timeout=3000)
     finally:
         service.stop()
+
+
+def test_stalled_mic_turns_red_then_recovers_and_switch_is_announced(qtbot, qapp, tmp_path,
+                                                                      memory_keyring,
+                                                                      monkeypatch):
+    from interview_assistant.audio import capture as cap_mod
+    from interview_assistant.audio.capture import AudioCapture
+    from interview_assistant.audio.endpoints import EndpointSnapshot
+    from interview_assistant.core import health
+    from tests.fakes import FakeProbe, World
+
+    monkeypatch.setattr(health, "FRAME_MAX_AGE_S", 0.3)
+    monkeypatch.setattr(cap_mod, "GAP_TIMEOUT_S", 0.8)
+    monkeypatch.setattr(cap_mod, "CHECK_INTERVAL_S", 0.05)
+    monkeypatch.setattr(cap_mod, "BACKOFF_S", (0.3,))
+    monkeypatch.setattr(cap_mod, "ENDPOINT_POLL_S", 0.05)
+    secrets.set_api_key("sk-fake0000test1111beef")
+    world, probe = World(), FakeProbe()
+    capture = AudioCapture(sm.Settings().audio, pa_factory=world.factory, probe_factory=probe)
+    app = App(qapp, sm.Settings(), tmp_path / "s.json", capture=capture,
+              transcription=_service())
+    qtbot.addWidget(app.window)
+    app.health._timer.setInterval(50)
+    seen = []
+    app.health.changed.connect(lambda r: seen.append((r.status, r.message)))
+    app.start()
+    pill = app.window.status_pill
+    try:
+        qtbot.waitUntil(lambda: pill.report.status is Status.LISTENING, timeout=5000)
+        next(s for s in world.live_streams() if s.device_index == 0).stalled = True
+        qtbot.waitUntil(lambda: pill.report.status is Status.ERROR, timeout=3000)
+        assert (Status.ERROR, "microphone not delivering audio") in seen
+        qtbot.waitUntil(lambda: pill.report.status is Status.LISTENING, timeout=5000)
+        assert (Status.ERROR, "reconnecting microphone and call audio…") in seen
+
+        world.default_input = 1  # Windows default mic changes to the USB headset
+        probe.snap = EndpointSnapshot(("spk",), ("usb",), probe.snap.active | {"usb"})
+        qtbot.waitUntil(lambda: pill.report.status is Status.LISTENING
+                        and pill.report.message == "microphone switched to Headset Mic (USB)",
+                        timeout=5000)
+    finally:
+        app.shutdown()
+
+
+def test_dead_asr_worker_is_restarted(qtbot, qapp, tmp_path):
+    service = _service()
+    app = App(qapp, sm.Settings(), tmp_path / "s.json", transcription=service)
+    qtbot.addWidget(app.window)
+    service.start()
+    try:
+        service._worker.stop()  # simulate the thread dying
+        assert not service._worker.thread_running
+        app._health_tick()
+        assert service._worker.thread_running
+    finally:
+        service.stop()

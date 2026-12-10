@@ -71,6 +71,14 @@ class TranscriptionService(QObject):
         self._worker.stop()
         self.models.stop()
 
+    def ensure_running(self) -> bool:
+        """Restart the ASR worker if its thread died. Returns True if it was restarted."""
+        if self._started and not self._worker.thread_running:
+            log.error("asr: worker thread died; restarting it")
+            self._worker.start()
+            return True
+        return False
+
     def apply_settings(self, settings: AsrSettings) -> None:
         old, self._settings = self._settings, replace(settings)
         self._worker.beam_size = settings.beam_size

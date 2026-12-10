@@ -91,6 +91,10 @@ class Transcriber:
         with self._cv:
             return len(self._q)
 
+    @property
+    def thread_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
     def alive(self) -> bool:
         """Thread running, and not stuck inside one model call."""
         if self._thread is None or not self._thread.is_alive():
