@@ -85,6 +85,9 @@ class AnswerView(QWidget):
         self._browser.clear()
         self._dirty = False
 
+    def set_placeholder(self, text: str) -> None:
+        self._browser.setPlaceholderText(text)
+
     def plain_text(self) -> str:
         return self._text
 

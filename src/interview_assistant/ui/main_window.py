@@ -130,6 +130,19 @@ class MainWindow(QMainWindow):
         self.pause_btn.setText("Resume" if paused else "Pause")
         self.pause_btn.blockSignals(False)
 
+    def set_hotkey_hints(self, labels: dict[str, str]) -> None:
+        """Show each action's current global hotkey in its tooltip ({action: 'Ctrl+Shift+A'})."""
+        for action, btn, name in (("suggest", self.suggest_btn, "Suggest an answer"),
+                                  ("regenerate", self.regen_btn, "Suggest a different answer"),
+                                  ("clear_answer", self.clear_btn, "Clear the answer"),
+                                  ("toggle_pause", self.pause_btn, "Pause / resume listening")):
+            key = labels.get(action, "")
+            btn.setToolTip(f"{name} ({key})" if key else name)
+        key = labels.get("suggest", "")
+        self.answer.set_placeholder(
+            f"Press Suggest Answer ({key}) to generate a suggested answer." if key
+            else "Press Suggest Answer to generate a suggested answer.")
+
     def set_privacy(self, enabled: bool) -> None:
         self.privacy_btn.blockSignals(True)
         self.privacy_btn.setChecked(enabled)

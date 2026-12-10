@@ -12,13 +12,14 @@ import os
 import threading
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QGridLayout,
     QHBoxLayout,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -39,9 +40,11 @@ from ..config.defaults import (
     DEFAULT_ASR_MODEL,
     DEFAULT_LLM_MODEL,
     DEFAULT_SYSTEM_PROMPT,
+    HOTKEY_LABELS,
     KNOWN_LLM_MODELS,
 )
 from ..config.settings import LlmSettings, Settings
+from ..core import hotkeys as hk
 from ..core.health import Status
 from ..llm.deepseek import DeepSeekClient, LlmError
 from .theme import COLORS, STATUS_COLORS
@@ -359,6 +362,81 @@ def _fill(combo: QComboBox, names, default: str | None, selected: str) -> None:
     combo.blockSignals(False)
 
 
+class HotkeysSection(Section):
+    title = "Hotkeys"
+
+    def __init__(self, hotkeys=None) -> None:
+        super().__init__()
+        self._manager = hotkeys
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        hint = QLabel("Work from any app, even while this window is hidden. Click a box and "
+                      "press the new combination; use ✕ to turn a hotkey off.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        self.edits: dict[str, QKeySequenceEdit] = {}
+        self.problems: dict[str, QLabel] = {}
+        for row, (action, label) in enumerate(HOTKEY_LABELS.items()):
+            edit = QKeySequenceEdit()
+            edit.setMaximumSequenceLength(1)
+            edit.setClearButtonEnabled(True)
+            edit.keySequenceChanged.connect(self._validate)
+            problem = QLabel()
+            problem.setStyleSheet(f"color: {STATUS_COLORS[Status.ERROR]}")
+            problem.setWordWrap(True)
+            problem.hide()
+            grid.addWidget(QLabel(label), row * 2, 0)
+            grid.addWidget(edit, row * 2, 1)
+            grid.addWidget(problem, row * 2 + 1, 1)
+            self.edits[action] = edit
+            self.problems[action] = problem
+        lay.addLayout(grid)
+
+    def load(self, settings: Settings) -> None:
+        for action, edit in self.edits.items():
+            edit.blockSignals(True)
+            edit.setKeySequence(QKeySequence.fromString(
+                settings.hotkeys.get(action, ""), QKeySequence.SequenceFormat.PortableText))
+            edit.blockSignals(False)
+        self._validate()
+
+    def apply(self, settings: Settings) -> None:
+        for action, text in self.values().items():
+            settings.hotkeys[action] = text
+
+    def reset_defaults(self) -> None:
+        self.load(Settings())
+
+    def values(self) -> dict[str, str]:
+        return {a: e.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+                for a, e in self.edits.items()}
+
+    def _validate(self) -> None:
+        values = self.values()
+        owners: dict[str, str] = {}
+        for action, text in values.items():
+            problem = ""
+            if text:
+                try:
+                    hk.parse(text)
+                except hk.HotkeyError as e:
+                    problem = str(e)
+                if not problem and text in owners:
+                    problem = f"same as “{HOTKEY_LABELS[owners[text]]}”"
+                if not problem and self._manager is not None:
+                    problem = self._manager.is_available(text, own_action=action)
+                owners.setdefault(text, action)
+            label = self.problems[action]
+            label.setText(problem)
+            label.setVisible(bool(problem))
+
+    def has_problems(self) -> bool:
+        return any(lbl.text() for lbl in self.problems.values())
+
+
 MODEL_LABELS = {
     "small.en": "small.en — most accurate (≈2 s per sentence)",
     "base.en": "base.en — fastest (≈0.6 s per sentence)",
@@ -460,7 +538,7 @@ class SettingsPanel(QDialog):
     saved = Signal(object)  # Settings
 
     def __init__(self, settings: Settings, parent: QWidget | None = None,
-                 capture=None, transcription=None, llm=None) -> None:
+                 capture=None, transcription=None, llm=None, hotkeys=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setModal(True)
@@ -471,8 +549,7 @@ class SettingsPanel(QDialog):
             PromptSection(),
             AudioSection(capture),
             TranscriptionSection(transcription),
-            PlaceholderSection("Hotkeys", "Global shortcut customization is added in a later "
-                                          "build."),
+            HotkeysSection(hotkeys),
             PlaceholderSection("Display & Privacy", "Privacy mode, always-on-top, opacity, "
                                                     "font size and compact mode are added in a "
                                                     "later build."),

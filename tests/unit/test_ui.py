@@ -449,3 +449,116 @@ def test_api_section_test_failure(qtbot, memory_keyring):
     sec.test_btn.click()
     qtbot.waitUntil(lambda: sec.test_btn.isEnabled(), timeout=3000)
     assert sec.result.text().startswith("✗ DeepSeek rejected the API key")
+
+
+# --- phase 6: global hotkeys ---------------------------------------------------------------------
+HK = {"suggest": "Ctrl+Alt+Shift+F13", "toggle_pause": "Ctrl+Alt+Shift+F14",
+      "regenerate": "Ctrl+Alt+Shift+F15", "toggle_window": "Ctrl+Alt+Shift+F16",
+      "clear_answer": "Ctrl+Alt+Shift+F17"}
+
+
+def test_hotkeys_drive_the_app(qtbot, qapp, tmp_path, memory_keyring):
+    from tests.unit.test_hotkeys import press
+
+    s = sm.Settings()
+    s.hotkeys = dict(HK)
+    app = App(qapp, s, tmp_path / "s.json", transcription=_service())
+    qtbot.addWidget(app.window)
+    app.window.show()
+    app._register_hotkeys()
+    try:
+        assert "Ctrl+Alt+Shift+F13" in app.window.suggest_btn.toolTip()
+        press(app.hotkeys, "toggle_pause")
+        qtbot.waitUntil(lambda: app.paused, timeout=2000)
+        assert app.window.pause_btn.text() == "Resume"
+        press(app.hotkeys, "toggle_pause")
+        qtbot.waitUntil(lambda: not app.paused, timeout=2000)
+
+        press(app.hotkeys, "suggest")  # no key stored: explains instead of calling the API
+        qtbot.waitUntil(lambda: "API key not set" in app.window.answer._error.text(),
+                        timeout=2000)
+        press(app.hotkeys, "clear_answer")
+        qtbot.waitUntil(lambda: app.window.answer._error.isHidden(), timeout=2000)
+
+        press(app.hotkeys, "toggle_window")
+        qtbot.waitUntil(lambda: app.window.isMinimized(), timeout=2000)
+        press(app.hotkeys, "toggle_window")
+        qtbot.waitUntil(lambda: not app.window.isMinimized(), timeout=2000)
+    finally:
+        app.hotkeys.close()
+
+
+def test_hotkey_taken_by_another_app_is_announced(qtbot, qapp, tmp_path, memory_keyring):
+    from interview_assistant.core.hotkeys import HotkeyManager
+
+    other = HotkeyManager()
+    other.apply({"suggest": HK["suggest"]})
+    s = sm.Settings()
+    s.hotkeys = dict(HK)
+    app = App(qapp, s, tmp_path / "s.json", transcription=_service())
+    qtbot.addWidget(app.window)
+    try:
+        app._register_hotkeys()
+        assert app.hotkeys.errors == {"suggest": "already used by another app"}
+        notice = app._health_inputs().notice
+        assert notice.startswith("hotkey Ctrl+Alt+Shift+F13 unavailable: already used")
+        assert app.window.suggest_btn.toolTip() == "Suggest an answer"  # no stale hint
+    finally:
+        app.hotkeys.close()
+        other.close()
+
+
+def test_hotkeys_section_validates_and_saves(qtbot, qapp, tmp_path):
+    from PySide6.QtGui import QKeySequence
+
+    from interview_assistant.core.hotkeys import HotkeyManager
+    from interview_assistant.ui.settings_panel import HotkeysSection
+
+    other = HotkeyManager()
+    other.apply({"suggest": "Ctrl+Alt+Shift+F18"})
+    mine = HotkeyManager()
+    try:
+        sec = HotkeysSection(mine)
+        qtbot.addWidget(sec)
+        s = sm.Settings()
+        sec.load(s)
+        assert sec.values() == s.hotkeys
+        assert not sec.has_problems()
+
+        def set_key(action, text):
+            sec.edits[action].setKeySequence(QKeySequence.fromString(text))
+
+        set_key("regenerate", "Ctrl+Shift+A")  # same as Suggest
+        assert sec.problems["regenerate"].text() == "same as “Suggest answer”"
+        set_key("regenerate", "Shift+R")
+        assert sec.problems["regenerate"].text().startswith("needs Ctrl, Alt or Win")
+        set_key("regenerate", "Ctrl+Alt+Shift+F18")  # held by the other app
+        assert sec.problems["regenerate"].text() == "already used by another app"
+        set_key("regenerate", "Ctrl+Alt+Shift+F19")
+        assert not sec.has_problems()
+        sec.edits["clear_answer"].clear()  # turned off
+        sec.apply(s)
+        assert s.hotkeys["regenerate"] == "Ctrl+Alt+Shift+F19"
+        assert s.hotkeys["clear_answer"] == ""
+        sec.reset_defaults()
+        assert sec.values()["regenerate"] == "Ctrl+Shift+R"
+    finally:
+        mine.close()
+        other.close()
+
+
+def test_changed_hotkeys_are_reregistered_on_save(qtbot, qapp, tmp_path, memory_keyring):
+    s = sm.Settings()
+    s.hotkeys = dict(HK)
+    app = App(qapp, s, tmp_path / "s.json", transcription=_service())
+    qtbot.addWidget(app.window)
+    app._started = True  # as after start(), without opening audio
+    app._register_hotkeys()
+    try:
+        new = sm.Settings()
+        new.hotkeys = {**HK, "suggest": "Ctrl+Alt+Shift+F20"}
+        app._on_settings_saved(new)
+        assert app.hotkeys._combos["suggest"] == (0x7, 0x83)  # Ctrl+Alt+Shift, F20
+        assert app.hotkeys.is_available("Ctrl+Alt+Shift+F13") == ""  # old one released
+    finally:
+        app.hotkeys.close()

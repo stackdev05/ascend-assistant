@@ -16,6 +16,7 @@ from .config import paths, secrets
 from .config import settings as settings_mod
 from .config.settings import Settings
 from .core.health import SOURCE_LABELS, HealthInputs, HealthMonitor
+from .core.hotkeys import HotkeyManager, describe
 from .core.transcript import Segment, TranscriptStore
 from .llm.context import build_messages
 from .llm.deepseek import ErrorKind, LlmError
@@ -27,18 +28,21 @@ from .ui.theme import apply_theme
 log = logging.getLogger(__name__)
 
 NOTICE_S = 6.0  # how long "microphone switched to …" stays next to the status
+HOTKEY_NOTICE_S = 20.0
 
 
 class App(QObject):
     def __init__(self, qapp: QApplication, settings: Settings,
                  settings_path: Path | None = None, capture: AudioCapture | None = None,
                  transcription: TranscriptionService | None = None,
-                 llm: LlmWorker | None = None) -> None:
+                 llm: LlmWorker | None = None,
+                 hotkeys: HotkeyManager | None = None) -> None:
         super().__init__()
         self.qapp = qapp
         self.settings = settings
         self._settings_path = settings_path
         self.paused = False
+        self._started = False
         self._closing = False
         self._has_key = secrets.get_api_key() is not None
         self.key_rejected = False  # DeepSeek answered 401/403 to the stored key
@@ -75,6 +79,10 @@ class App(QObject):
         self._request_key: str | None = None
         self._rejected_key: str | None = None
 
+        # Registered in start() (not here) so building an App never grabs global keys.
+        self.hotkeys = hotkeys or HotkeyManager(parent=self)
+        self.hotkeys.triggered.connect(self._on_hotkey)
+
         w = self.window
         w.settings_requested.connect(self.open_settings)
         w.clear_answer_requested.connect(self.clear_answer)
@@ -93,14 +101,50 @@ class App(QObject):
         self.transcription.start()
         self.capture.start()
         self.health.start()
+        self._started = True
+        self._register_hotkeys()
 
     def shutdown(self) -> None:
         self._closing = True  # components stopping now is not a status change
+        self.hotkeys.close()
         self.health.stop()
         self.save_settings()
         self.llm.cancel()
         self.capture.stop()
         self.transcription.stop()
+
+    # --- hotkeys -----------------------------------------------------------------------------
+    def _register_hotkeys(self) -> None:
+        errors = self.hotkeys.apply(self.settings.hotkeys)
+        self.window.set_hotkey_hints({a: describe(t) for a, t in self.settings.hotkeys.items()
+                                      if t and a not in errors})
+        if errors:
+            first = next(iter(errors))
+            combo = describe(self.settings.hotkeys.get(first, ""))
+            more = f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""
+            self._set_notice(f"hotkey {combo} unavailable: {errors[first]}{more}; "
+                             "change it in Settings", HOTKEY_NOTICE_S)
+            self.refresh_health()
+
+    def _on_hotkey(self, action: str) -> None:
+        handlers = {
+            "suggest": self.suggest,
+            "regenerate": self.regenerate,
+            "clear_answer": self.clear_answer,
+            "toggle_pause": lambda: self.set_paused(not self.paused),
+            "toggle_window": self.toggle_window,
+        }
+        handler = handlers.get(action)
+        if handler is not None:
+            handler()
+
+    def toggle_window(self) -> None:
+        """Ctrl+Shift+H: minimize if visible, otherwise bring back. Listening continues."""
+        w = self.window
+        if w.isVisible() and not w.isMinimized():
+            w.showMinimized()
+        else:
+            self.activate()
 
     def activate(self) -> None:
         """Bring the window to the front (second launch, Ctrl+Shift+H restore)."""
@@ -196,7 +240,8 @@ class App(QObject):
 
     def open_settings(self) -> None:
         panel = SettingsPanel(self.settings, self.window, capture=self.capture,
-                              transcription=self.transcription, llm=self.llm)
+                              transcription=self.transcription, llm=self.llm,
+                              hotkeys=self.hotkeys)
         panel.saved.connect(self._on_settings_saved)
         panel.exec()
         panel.deleteLater()
@@ -206,11 +251,14 @@ class App(QObject):
         new.window = self.settings.window  # window geometry is owned by the main window
         new.window.settings_panel_size = panel_size
         font_changed = new.display.font_size != self.settings.display.font_size
+        old_hotkeys = dict(self.settings.hotkeys)
         self.settings = new
         if font_changed:
             apply_theme(self.qapp, new.display.font_size)
         self.capture.apply_settings(new.audio)
         self.transcription.apply_settings(new.asr)
+        if new.hotkeys != old_hotkeys and self._started and not self._closing:
+            self._register_hotkeys()
         key = secrets.get_api_key()
         if self.key_rejected and key != self._rejected_key:
             self.key_rejected = False  # a different key gets a fresh chance
@@ -238,8 +286,8 @@ class App(QObject):
                 self._devices_in_use[src] = st.device
         self.refresh_health()
 
-    def _set_notice(self, text: str) -> None:
-        self._notice = (text, time.monotonic() + NOTICE_S)
+    def _set_notice(self, text: str, seconds: float = NOTICE_S) -> None:
+        self._notice = (text, time.monotonic() + seconds)
 
     def _health_inputs(self) -> HealthInputs:
         notice, until = self._notice
