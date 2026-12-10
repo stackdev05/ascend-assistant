@@ -28,12 +28,14 @@ class AnswerRequest:
     model: str
     max_tokens: int
     temperature: float
+    thinking: bool = False
 
 
 class LlmWorker(QObject):
     delta = Signal(int, str)  # generation, text
     finished = Signal(int, str)  # generation, full answer
     failed = Signal(int, object)  # generation, LlmError
+    usage = Signal(str, object)  # model, usage dict (token counts only), once per response
 
     def __init__(self, client_factory: ClientFactory | None = None,
                  parent: QObject | None = None) -> None:
@@ -92,7 +94,8 @@ class LlmWorker(QObject):
         try:
             client = self.client_for(api_key, base_url)
             for text in client.stream_chat(req.messages, req.model, req.max_tokens,
-                                           req.temperature, cancel):
+                                           req.temperature, cancel, thinking=req.thinking,
+                                           on_usage=lambda u: self.usage.emit(req.model, u)):
                 if first is None:
                     first = time.monotonic() - t0
                 parts.append(text)

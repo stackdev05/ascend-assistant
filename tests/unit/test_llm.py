@@ -8,7 +8,13 @@ import pytest
 
 from interview_assistant.core.transcript import Segment
 from interview_assistant.llm.context import build_messages, format_transcript, merge_turns
-from interview_assistant.llm.deepseek import DeepSeekClient, ErrorKind, map_error
+from interview_assistant.llm.deepseek import (
+    THINKING_TOKENS,
+    DeepSeekClient,
+    ErrorKind,
+    LlmError,
+    map_error,
+)
 from interview_assistant.llm.worker import AnswerRequest, LlmWorker
 from tests.fakes import FakeSdk, api_error, chunk, fake_client_factory
 
@@ -99,6 +105,38 @@ def test_stream_yields_answer_text_only():
     assert req["stream"] is True and req["model"] == "deepseek-flash"
     assert req["max_tokens"] == 300 and req["temperature"] == 0.5
     assert sdk.streams[0].closed
+    assert req["extra_body"] == {"thinking": {"type": "disabled"}}  # never the API default
+    assert "reasoning_effort" not in req
+
+
+def test_thinking_uses_low_effort_and_room_for_the_reasoning():
+    sdk = FakeSdk([[chunk(reasoning="step one"), chunk("Answer.")]])
+    client = DeepSeekClient("k", "u", sdk_client=sdk)
+    parts = list(client.stream_chat([], "deepseek-flash", 600, 0.5, threading.Event(),
+                                    thinking=True))
+    assert parts == ["Answer."]  # the reasoning is never shown
+    req = sdk.requests[0]
+    assert req["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert req["reasoning_effort"] == "low"
+    assert req["max_tokens"] == 600 + THINKING_TOKENS
+    assert "temperature" not in req  # DeepSeek ignores it while thinking
+
+
+def test_thinking_that_uses_the_whole_budget_explains_itself():
+    sdk = FakeSdk([[chunk(reasoning="a"), chunk(reasoning="b", finish="length")]])
+    client = DeepSeekClient("k", "u", sdk_client=sdk)
+    with pytest.raises(LlmError) as info:
+        list(client.stream_chat([], "deepseek-flash", 600, 0.5, threading.Event(),
+                                thinking=True))
+    assert "whole token budget thinking" in info.value.message
+    assert "Settings → API" in info.value.message
+
+
+def test_answer_cut_at_the_limit_is_still_an_answer():
+    sdk = FakeSdk([[chunk(reasoning="a"), chunk("Partial", finish="length")]])
+    client = DeepSeekClient("k", "u", sdk_client=sdk)
+    assert list(client.stream_chat([], "m", 600, 0.5, threading.Event(),
+                                   thinking=True)) == ["Partial"]
 
 
 def _empty():

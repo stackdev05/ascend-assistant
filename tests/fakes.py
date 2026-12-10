@@ -214,8 +214,18 @@ class _Obj:
         self.__dict__.update(kw)
 
 
-def chunk(content=None, reasoning=None):
-    return _Obj(choices=[_Obj(delta=_Obj(content=content, reasoning_content=reasoning))])
+def chunk(content=None, reasoning=None, finish=None):
+    return _Obj(choices=[_Obj(delta=_Obj(content=content, reasoning_content=reasoning),
+                              finish_reason=finish)])
+
+
+def usage_chunk(prompt=1000, hit=800, completion=200, reasoning=0):
+    """The last chunk of a stream: empty choices, token usage (as DeepSeek sends it)."""
+    usage = {"prompt_tokens": prompt, "completion_tokens": completion,
+             "total_tokens": prompt + completion, "prompt_cache_hit_tokens": hit,
+             "prompt_cache_miss_tokens": prompt - hit,
+             "completion_tokens_details": {"reasoning_tokens": reasoning}}
+    return _Obj(choices=[], usage=usage)
 
 
 class FakeChatStream:
@@ -254,8 +264,9 @@ class FakeSdk:
     chunks, list = raw chunks, Exception = raised by create)."""
 
     def __init__(self, replies=None, delay: float = 0.0, models=("deepseek-flash",
-                 "deepseek-v4-pro"), balance=None, list_error=None) -> None:
+                 "deepseek-v4-pro"), balance=None, list_error=None, usage=None) -> None:
         self.replies = list(replies or [])
+        self.usage = usage  # dict for usage_chunk(): ends every text reply
         self.delay = delay
         self.requests: list[dict] = []
         self.streams: list[FakeChatStream] = []
@@ -286,6 +297,8 @@ class FakeSdk:
             words = reply.split(" ")
             reply = [chunk(w + (" " if i < len(words) - 1 else ""))
                      for i, w in enumerate(words)]
+            if self.usage is not None:
+                reply.append(usage_chunk(**self.usage))
         stream = FakeChatStream(reply, self.delay)
         self.streams.append(stream)
         return stream

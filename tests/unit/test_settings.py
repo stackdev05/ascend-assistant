@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from interview_assistant.config import paths
 from interview_assistant.config import settings as sm
 from interview_assistant.config.defaults import DEFAULT_HOTKEYS, DEFAULT_LLM_MODEL
@@ -81,6 +83,24 @@ def test_values_are_clamped_and_hotkeys_completed(tmp_path):
     assert s.display.opacity == 0.3
     assert s.display.font_size == 20
     assert s.hotkeys == {**DEFAULT_HOTKEYS, "suggest": "Ctrl+Alt+Q"}
+
+
+@pytest.mark.parametrize("raw, expected", [(-1, 0.0), (5, 2.0), (0.35, 0.35), ("hot", 0.7)])
+def test_temperature_is_clamped(tmp_path, raw, expected):
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps({"llm": {"temperature": raw}}), encoding="utf-8")
+    assert sm.load(p).llm.temperature == expected
+
+
+def test_thinking_is_off_by_default_and_round_trips(tmp_path):
+    assert sm.Settings().llm.thinking is False
+    p = tmp_path / "s.json"
+    s = sm.Settings()
+    s.llm.thinking = True
+    sm.save(s, p)
+    assert sm.load(p).llm.thinking is True
+    p.write_text(json.dumps({"llm": {"model": "deepseek-flash"}}), encoding="utf-8")
+    assert sm.load(p).llm.thinking is False  # older settings files: off
 
 
 def test_api_key_is_never_written_to_settings(tmp_path, memory_keyring):

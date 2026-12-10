@@ -34,8 +34,25 @@ STATUS_COLORS = {
 
 _QSS_FILE = Path(__file__).with_name("theme.qss")
 
+# Windows 11's UI font; its "Text" optical size is cut for 9-12 pt. Segoe UI on Windows 10.
+FONT_FAMILIES = ["Segoe UI Variable Text", "Segoe UI"]
+UI_FONT_PT = 10  # everything except the transcript and the answer (those follow the setting)
 
-def apply_theme(app: QApplication, font_size: int) -> None:
+
+def ui_font(point_size: int = UI_FONT_PT) -> QFont:
+    font = QFont()
+    font.setFamilies(FONT_FAMILIES)
+    font.setPointSize(point_size)
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    return font
+
+
+def content_font(point_size: int) -> QFont:
+    """Font for the transcript and the suggested answer, at the user's chosen size."""
+    return ui_font(point_size)
+
+
+def apply_theme(app: QApplication) -> None:
     app.setStyle("Fusion")
     pal = QPalette()
     for role, color in (
@@ -56,9 +73,7 @@ def apply_theme(app: QApplication, font_size: int) -> None:
         pal.setColor(role, QColor(color))
     app.setPalette(pal)
 
-    font = QFont("Segoe UI")
-    font.setPointSize(font_size)
-    app.setFont(font)
+    app.setFont(ui_font())
 
     try:
         app.setStyleSheet(_QSS_FILE.read_text(encoding="utf-8"))

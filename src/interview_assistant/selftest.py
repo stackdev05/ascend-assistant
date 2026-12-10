@@ -33,13 +33,19 @@ def _check_qt() -> tuple[str, str]:
     from .ui.settings_panel import SettingsPanel
 
     app = QApplication.instance() or QApplication([])
-    theme.apply_theme(app, 10)
+    theme.apply_theme(app)
     qss = Path(theme._QSS_FILE)
     if not qss.is_file() or not app.styleSheet():
         return FAIL, f"theme not found at {qss}"
     icon = QIcon(str(Path(__file__).with_name("assets") / "app.ico"))
     if icon.isNull() or not icon.availableSizes():
         return FAIL, "app icon missing or the ICO image plugin is not bundled"
+    from .ui import icons as ui_icons
+
+    names = ui_icons.names()
+    broken = [n for n in names if ui_icons.pixmap(n, "text", 16).toImage().isNull()]
+    if not names or broken:
+        return FAIL, f"UI icons missing or broken: {broken or 'none found'}"
     window = MainWindow()  # built, never shown
     window.set_window_mode(True, 0.9, False)
     panel = SettingsPanel(Settings(), window)
@@ -47,8 +53,8 @@ def _check_qt() -> tuple[str, str]:
     panel.deleteLater()
     window.deleteLater()
     QLocalServer  # noqa: B018 - QtNetwork (single-instance guard) imports
-    return OK, (f"Qt {app.platformName()}: theme, icon, main window, settings panel "
-                f"({sections} sections)")
+    return OK, (f"Qt {app.platformName()}: theme, {len(names)} icons, main window, settings "
+                f"panel ({sections} sections)")
 
 
 def _check_settings() -> tuple[str, str]:

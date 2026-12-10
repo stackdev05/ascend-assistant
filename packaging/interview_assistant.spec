@@ -12,6 +12,7 @@ PKG = SRC / "interview_assistant"
 datas = [
     (str(PKG / "ui" / "theme.qss"), "interview_assistant/ui"),
     (str(PKG / "assets" / "app.ico"), "interview_assistant/assets"),
+    (str(PKG / "assets" / "icons"), "interview_assistant/assets/icons"),  # Lucide (ISC)
 ]
 datas += collect_data_files("faster_whisper")  # assets/silero_vad_v6.onnx (the VAD model)
 binaries = collect_dynamic_libs("ctranslate2")  # ctranslate2.dll, libiomp5md.dll, ...

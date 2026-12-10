@@ -41,3 +41,19 @@ def isolated_env(tmp_path, monkeypatch):
 @pytest.fixture
 def memory_keyring(isolated_env) -> MemoryKeyring:
     return isolated_env
+
+
+@pytest.fixture(autouse=True)
+def no_save_prompt(monkeypatch):
+    """Closing or clearing an App with a transcript asks "Save this interview?" in a modal
+    box. Tests answer "Don't Save" unless they replace this themselves."""
+    from interview_assistant.app import App
+
+    answers: list[tuple[str, int]] = []
+
+    def ask(self, reason, lines, span):
+        answers.append((reason, lines))
+        return "discard"
+
+    monkeypatch.setattr(App, "_ask_save", ask)
+    return answers

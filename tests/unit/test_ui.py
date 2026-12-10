@@ -21,7 +21,7 @@ def test_transcript_appends_and_escapes(qtbot):
     w.transcript.append_segment("loopback", datetime(2026, 1, 1, 10, 42, 5), "Tell me <about> you")
     w.transcript.append_segment("mic", datetime(2026, 1, 1, 10, 42, 19), "Sure.")
     text = w.transcript.toPlainText()
-    assert "10:42:05  Interviewer: Tell me <about> you" in text.replace("\xa0", " ")
+    assert "10:42:05  Them: Tell me <about> you" in text.replace("\xa0", " ")
     assert "You: Sure." in text
 
 
@@ -69,10 +69,12 @@ def test_status_with_key_and_pause(qtbot, qapp, tmp_path, memory_keyring):
     qtbot.addWidget(app.window)
     assert app.window.status_pill.report.status is Status.INITIALIZING
     app.window.pause_btn.click()
-    assert app.paused and app.window.pause_btn.text() == "Resume"
+    assert app.paused and app.window.pause_btn.isChecked()
+    assert app.window.icon_name("pause") == "play"
     assert app.window.status_pill.report.status is Status.PAUSED
     app.window.pause_btn.click()
-    assert not app.paused and app.window.pause_btn.text() == "Pause"
+    assert not app.paused and not app.window.pause_btn.isChecked()
+    assert app.window.icon_name("pause") == "pause"
 
 
 def test_compact_toggle_switches_layout_and_persists(qtbot, qapp, tmp_path):
@@ -95,8 +97,9 @@ def test_compact_toggle_switches_layout_and_persists(qtbot, qapp, tmp_path):
     assert flags & Qt.WindowType.WindowStaysOnTopHint
     assert abs(w.windowOpacity() - 0.9) < 0.01
     assert w.isVisible() and w.grip.isVisible()
-    assert w.regen_btn.text() == "↻" and w.suggest_btn.text() == "Suggest"
-    assert w.transcript.maximumHeight() < 200
+    assert w.regen_btn.text() == "" and w.suggest_btn.text() == ""  # icon buttons
+    assert not w.answer._title.isVisible()  # no "Suggested answer" title in compact
+    qtbot.waitUntil(lambda: 0 < w.splitter.sizes()[0] < 200)  # starts at a few lines
     assert "First question?" in w.transcript.toPlainText()
     assert w.answer.plain_text() == "Kept answer."
     saved = sm.load(path)
@@ -109,7 +112,8 @@ def test_compact_toggle_switches_layout_and_persists(qtbot, qapp, tmp_path):
     assert not w.windowFlags() & Qt.WindowType.FramelessWindowHint
     assert not w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
     assert w.windowOpacity() == 1.0 and not w.grip.isVisible()
-    assert w.regen_btn.text() == "Regenerate"
+    assert w.regen_btn.text() == "" and not w.regen_btn.icon().isNull()
+    assert w.answer._title.isVisible()
     assert w.size() == normal_size  # each mode keeps its own size
     saved = sm.load(path)
     assert saved.display.compact_mode is False and saved.window.compact_geometry
@@ -133,19 +137,19 @@ def test_compact_pause_label_and_copy_feedback(qtbot, qapp, tmp_path, monkeypatc
     qtbot.addWidget(w)
     w.set_window_mode(True, 0.8, False)
     w.set_paused(True)
-    assert w.pause_btn.text() == "▶"
+    assert w.icon_name("pause") == "play" and w.pause_btn.text() == ""
     w.set_paused(False)
-    assert w.pause_btn.text() == "⏸"
+    assert w.icon_name("pause") == "pause"
     w.answer.begin()
     w.answer.append_delta("x")
     w.answer.finish()
     w.copy_btn.click()
-    assert w.copy_btn.text() == "✓"
-    qtbot.waitUntil(lambda: w.copy_btn.text() == "⧉", timeout=2000)
+    assert w.icon_name("copy") == "check"
+    qtbot.waitUntil(lambda: w.icon_name("copy") == "copy", timeout=2000)
     w.set_window_mode(False, 0.8, True)
     assert w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint  # on-top for the full window
     assert w.windowOpacity() == 1.0  # opacity applies to compact only
-    assert w.copy_btn.text() == "Copy"
+    assert w.icon_name("copy") == "copy"
 
 
 def test_display_section_applies_live(qtbot, qapp, tmp_path):
@@ -177,12 +181,12 @@ def test_settings_panel_saves_prompt(qtbot, qapp, tmp_path):
     panel.saved.connect(app._on_settings_saved)
     prompt = next(s for s in panel.sections if isinstance(s, PromptSection))
     prompt.editor.setPlainText("Answer like a senior engineer.")
-    panel.resize(600, 700)
+    panel.resize(800, 700)
     panel._save()
     assert app.settings.llm.system_prompt == "Answer like a senior engineer."
     saved = sm.load(path)
     assert saved.llm.system_prompt == "Answer like a senior engineer."
-    assert saved.window.settings_panel_size == [600, 700]
+    assert saved.window.settings_panel_size == [800, 700]
 
 
 def test_audio_section_selects_device_and_restarts_capture(qtbot, qapp, tmp_path):
@@ -259,7 +263,7 @@ def test_transcript_lines_reach_window_and_store(qtbot, qapp, tmp_path):
     app.transcription.transcript.emit(
         Transcript("mic", "Because of the team.", datetime(2026, 1, 1, 9, 0, 9), 1.2, 0.4, 0.9))
     text = app.window.transcript.toPlainText().replace("\xa0", " ")
-    assert "09:00:05  Interviewer: Why this company?" in text
+    assert "09:00:05  Them: Why this company?" in text
     assert "09:00:09  You: Because of the team." in text
     assert [s.source for s in app.transcript.snapshot()] == ["loopback", "mic"]
     app.window.clear_transcript_requested.emit()
@@ -421,6 +425,8 @@ def test_suggest_streams_answer_from_transcript(qtbot, qapp, tmp_path, memory_ke
     assert req["model"] == "deepseek-flash"
     assert req["messages"][0]["content"] == app.settings.llm.system_prompt
     assert "Interviewer: What is your biggest strength?" in req["messages"][1]["content"]
+    assert req["extra_body"] == {"thinking": {"type": "disabled"}}  # fast path by default
+    assert req["temperature"] == app.settings.llm.temperature
 
     app.window.regen_btn.click()
     qtbot.waitUntil(lambda: len(sdk.requests) == 2 and not app.window.answer.streaming,
@@ -543,7 +549,7 @@ def test_api_section_test_failure(qtbot, memory_keyring):
 # --- phase 6: global hotkeys ---------------------------------------------------------------------
 HK = {"suggest": "Ctrl+Alt+Shift+F13", "toggle_pause": "Ctrl+Alt+Shift+F14",
       "regenerate": "Ctrl+Alt+Shift+F15", "toggle_window": "Ctrl+Alt+Shift+F16",
-      "clear_answer": "Ctrl+Alt+Shift+F17"}
+      "clear_answer": "Ctrl+Alt+Shift+F17", "save_interview": "Ctrl+Alt+Shift+F21"}
 
 
 def test_hotkeys_drive_the_app(qtbot, qapp, tmp_path, memory_keyring):
@@ -559,7 +565,7 @@ def test_hotkeys_drive_the_app(qtbot, qapp, tmp_path, memory_keyring):
         assert "Ctrl+Alt+Shift+F13" in app.window.suggest_btn.toolTip()
         press(app.hotkeys, "toggle_pause")
         qtbot.waitUntil(lambda: app.paused, timeout=2000)
-        assert app.window.pause_btn.text() == "Resume"
+        assert app.window.pause_btn.isChecked()
         press(app.hotkeys, "toggle_pause")
         qtbot.waitUntil(lambda: not app.paused, timeout=2000)
 

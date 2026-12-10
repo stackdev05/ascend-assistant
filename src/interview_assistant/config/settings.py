@@ -41,7 +41,8 @@ class LlmSettings:
     context_minutes: int = 10  # transcript window sent with each request
     max_context_chars: int = 12_000  # ~3000 tokens hard cap
     max_tokens: int = 600
-    temperature: float = 0.7
+    temperature: float = 0.7  # used only while thinking is off (DeepSeek ignores it otherwise)
+    thinking: bool = False  # let the model reason first: slower, costs more
 
 
 @dataclass
@@ -64,8 +65,16 @@ class AsrSettings:
 class DisplaySettings:
     always_on_top: bool = False  # normal window (the compact window is always on top)
     opacity: float = 0.9  # compact window opacity, 0.3..1.0
-    font_size: int = 10  # points
+    font_size: int = 10  # points; transcript and answer only (the rest of the UI is fixed)
     compact_mode: bool = False
+    show_timestamps: bool = True  # time at the start of each transcript turn
+    show_action_buttons: bool = True  # bottom bar (Suggest, Regenerate, Copy, Clear, Pause)
+
+
+@dataclass
+class SavingSettings:
+    ask_on_close: bool = True  # offer to save the interview when closing or clearing
+    last_folder: str = ""  # where the last interview was saved ("" = Documents)
 
 
 @dataclass
@@ -73,7 +82,9 @@ class WindowState:
     geometry: str = ""  # base64 QByteArray from saveGeometry()
     compact_geometry: str = ""
     splitter: str = ""  # base64 QByteArray from QSplitter.saveState()
+    compact_transcript_height: int = 0  # px the user dragged to in compact mode; 0 = default
     settings_panel_size: list[int] = field(default_factory=list)
+    settings_panel_section: str = ""  # last section shown in Settings
 
 
 @dataclass
@@ -84,6 +95,7 @@ class Settings:
     asr: AsrSettings = field(default_factory=AsrSettings)
     display: DisplaySettings = field(default_factory=DisplaySettings)
     hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
+    saving: SavingSettings = field(default_factory=SavingSettings)
     window: WindowState = field(default_factory=WindowState)
 
     def to_dict(self) -> dict:
@@ -97,6 +109,7 @@ class Settings:
         s.hotkeys = {**DEFAULT_HOTKEYS, **{k: v for k, v in s.hotkeys.items()
                                            if k in DEFAULT_HOTKEYS and isinstance(v, str)}}
         s.display.opacity = min(1.0, max(0.3, float(s.display.opacity)))
+        s.llm.temperature = round(min(2.0, max(0.0, float(s.llm.temperature))), 2)
         s.display.font_size = min(20, max(8, int(s.display.font_size)))
         if s.asr.model not in ASR_MODELS:
             s.asr.model = DEFAULT_ASR_MODEL

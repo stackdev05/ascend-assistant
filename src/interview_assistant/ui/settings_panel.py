@@ -1,31 +1,45 @@
-"""The single Settings panel: one scrollable dialog, sections stacked top to bottom.
+"""The single Settings panel: a sidebar of sections on the left, the chosen one on the right.
 
 Each section implements load(settings) / apply(settings) / reset_defaults(). The panel edits
-a copy of the settings; Save emits saved(Settings) with the edited copy, Cancel discards it.
+a copy of the settings; Save applies every section and emits saved(Settings) with the
+edited copy; Apply does the same without closing; Cancel discards changes not applied yet.
+"Reset Section" resets only the visible section.
 """
 
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import threading
+from html import escape
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
     QKeySequenceEdit,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSlider,
     QSpinBox,
+    QStackedWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -46,13 +60,41 @@ from ..config.defaults import (
 from ..config.settings import LlmSettings, Settings
 from ..core import hotkeys as hk
 from ..core.health import Status
+from ..core.library import Entry, InterviewLibrary, LibraryError
+from ..core.usage import UsageLog
 from ..llm.deepseek import DeepSeekClient, LlmError
+from . import icons
+from .interview_viewer import InterviewViewer, show_in_folder
 from .theme import COLORS, STATUS_COLORS
 from .widgets.level_meter import LevelMeter
+from .widgets.usage_chart import UsageChart, format_tokens, format_usd
+
+log = logging.getLogger(__name__)
+
+TOP_UP_URL = "https://platform.deepseek.com/top_up"
+
+
+PANEL_DEFAULT = (880, 600)
+PANEL_MIN = (760, 500)
+FOOTER_BUTTON = (100, 34)
+
+
+def form_grid() -> QGridLayout:
+    """Two-column form (label | field) with the same spacing in every section."""
+    grid = QGridLayout()
+    grid.setColumnStretch(1, 1)
+    grid.setHorizontalSpacing(16)
+    grid.setVerticalSpacing(10)
+    grid.setColumnMinimumWidth(0, 150)
+    return grid
 
 
 class Section(QWidget):
     title = ""
+    icon = "settings"
+    expanding = False  # True: the section fills the page height (e.g. a text editor)
+    resettable = True  # False: nothing to reset (the footer's Reset Section is disabled)
+    problems_changed = Signal(bool)  # True = the section has an error the user must fix
 
     def load(self, settings: Settings) -> None: ...
 
@@ -63,7 +105,9 @@ class Section(QWidget):
 
 class ApiSection(Section):
     title = "API"
+    icon = "key-round"
     _tested = Signal(object)  # (ok, message, models) from the test thread
+    _balance_ready = Signal(object)  # (key, Balance | None, error message | None)
 
     def __init__(self, llm=None) -> None:
         super().__init__()
@@ -72,15 +116,17 @@ class ApiSection(Section):
         self._base_url = DEEPSEEK_BASE_URL
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        grid = QGridLayout()
-        grid.setColumnStretch(1, 1)
+        grid = form_grid()
 
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText("sk-…")
-        self.show_key = QCheckBox("Show")
-        self.show_key.toggled.connect(lambda on: self.key_edit.setEchoMode(
-            QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
+        self.show_key = QPushButton()
+        self.show_key.setCheckable(True)
+        self.show_key.setObjectName("iconToggle")
+        self.show_key.setIcon(icons.icon("eye", "muted"))
+        self.show_key.setToolTip("Show the key")
+        self.show_key.toggled.connect(self._toggle_key_visible)
         key_row = QHBoxLayout()
         key_row.addWidget(self.key_edit, 1)
         key_row.addWidget(self.show_key)
@@ -92,12 +138,55 @@ class ApiSection(Section):
         self.context_min.setSuffix(" min")
         self.context_min.setToolTip("How much of the recent transcript is sent with each "
                                     "request. More context costs more tokens.")
+        self.thinking = QCheckBox("Think before answering")
+        self.thinking.setToolTip("The model reasons first (low effort), then answers. The "
+                                 "reasoning is not shown, but it is billed and delays the "
+                                 "first words.")
+        thinking_hint = QLabel("Slower and costs more; off is best during a live interview.")
+        thinking_hint.setObjectName("muted")
+        thinking_hint.setWordWrap(True)
+        thinking_box = QVBoxLayout()
+        thinking_box.setSpacing(2)
+        thinking_box.addWidget(self.thinking)
+        thinking_box.addWidget(thinking_hint)
+
+        self.temperature = QDoubleSpinBox()
+        self.temperature.setRange(0.0, 2.0)
+        self.temperature.setSingleStep(0.1)
+        self.temperature.setDecimals(1)
+        self.temperature.setFixedWidth(180)  # same width as the other number fields
+        self.temperature_hint = QLabel("Lower is more focused, higher more varied")
+        self.temperature_hint.setObjectName("muted")
+        self.temperature_hint.setWordWrap(True)  # never widens the page
+        temperature_row = QHBoxLayout()
+        temperature_row.addWidget(self.temperature)
+        temperature_row.addSpacing(8)
+        temperature_row.addWidget(self.temperature_hint, 1)
+        self.thinking.toggled.connect(self._update_temperature_enabled)
+
         grid.addWidget(QLabel("API key"), 0, 0)
         grid.addLayout(key_row, 0, 1)
         grid.addWidget(QLabel("Model"), 1, 0)
         grid.addWidget(self.model_combo, 1, 1)
-        grid.addWidget(QLabel("Transcript sent"), 2, 0)
-        grid.addWidget(self.context_min, 2, 1)
+        grid.addWidget(QLabel("Thinking"), 2, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addLayout(thinking_box, 2, 1)
+        grid.addWidget(QLabel("Temperature"), 3, 0)
+        grid.addLayout(temperature_row, 3, 1)
+        self.balance_lbl = QLabel("—")
+        self.balance_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.balance_lbl.setOpenExternalLinks(True)
+        self.balance_lbl.setWordWrap(True)
+        self.balance_btn = QPushButton()
+        self.balance_btn.setIcon(icons.icon("refresh-cw", "muted"))
+        self.balance_btn.setToolTip("Check the balance again")
+        self.balance_btn.clicked.connect(lambda: self.refresh_balance())
+        balance_row = QHBoxLayout()
+        balance_row.addWidget(self.balance_lbl, 1)
+        balance_row.addWidget(self.balance_btn)
+        grid.addWidget(QLabel("Transcript sent"), 4, 0)
+        grid.addWidget(self.context_min, 4, 1)
+        grid.addWidget(QLabel("Balance"), 5, 0)
+        grid.addLayout(balance_row, 5, 1)
         lay.addLayout(grid)
 
         row = QHBoxLayout()
@@ -114,6 +203,22 @@ class ApiSection(Section):
         hint.setWordWrap(True)
         lay.addWidget(hint)
         self._tested.connect(self._show_result)
+        self._balance_ready.connect(self._show_balance)
+
+    def _toggle_key_visible(self, on: bool) -> None:
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Normal if on
+                                  else QLineEdit.EchoMode.Password)
+        self.show_key.setIcon(icons.icon("eye-off" if on else "eye", "muted"))
+        self.show_key.setToolTip("Hide the key" if on else "Show the key")
+
+    def _update_temperature_enabled(self) -> None:
+        on = not self.thinking.isChecked()
+        self.temperature.setEnabled(on)
+        self.temperature_hint.setEnabled(on)
+        tip = ("" if on else "DeepSeek ignores temperature while thinking is on.")
+        self.temperature.setToolTip(tip or "How varied the answers are (DeepSeek's default "
+                                           "is 1.0).")
+        self.temperature_hint.setToolTip(tip)
 
     def load(self, settings: Settings) -> None:
         self._original_key = secrets.get_api_key() or ""
@@ -121,10 +226,16 @@ class ApiSection(Section):
         self._base_url = settings.llm.base_url
         self._set_models([settings.llm.model], settings.llm.model)
         self.context_min.setValue(settings.llm.context_minutes)
+        self.thinking.setChecked(settings.llm.thinking)
+        self.temperature.setValue(settings.llm.temperature)
+        self._update_temperature_enabled()
+        self.refresh_balance()
 
     def apply(self, settings: Settings) -> None:
         settings.llm.model = self.model_combo.currentText().strip() or DEFAULT_LLM_MODEL
         settings.llm.context_minutes = self.context_min.value()
+        settings.llm.thinking = self.thinking.isChecked()
+        settings.llm.temperature = round(self.temperature.value(), 1)
         key = self.key_edit.text().strip()
         if key != self._original_key:
             secrets.set_api_key(key)  # empty = remove
@@ -132,13 +243,69 @@ class ApiSection(Section):
 
     def reset_defaults(self) -> None:  # the key is deliberately kept
         self._set_models([], DEFAULT_LLM_MODEL)
-        self.context_min.setValue(LlmSettings().context_minutes)
+        defaults = LlmSettings()
+        self.context_min.setValue(defaults.context_minutes)
+        self.thinking.setChecked(defaults.thinking)
+        self.temperature.setValue(defaults.temperature)
 
     def _set_models(self, models: list[str], selected: str) -> None:
         names = list(dict.fromkeys([*models, *KNOWN_LLM_MODELS, selected]))
         self.model_combo.clear()
         self.model_combo.addItems(names)
         self.model_combo.setCurrentText(selected)
+
+    # --- balance ----------------------------------------------------------------------------
+    def _client_factory(self):
+        return self._llm._factory if self._llm is not None else DeepSeekClient
+
+    def refresh_balance(self, key: str | None = None) -> None:
+        """Check the balance in the background: the stored key, or the one being tested."""
+        key = (key if key is not None else self._original_key).strip()
+        if not key:
+            self._show_balance(("", None, "Add an API key to see the balance."))
+            return
+        self.balance_btn.setEnabled(False)
+        self.balance_lbl.setStyleSheet(f"color: {COLORS['muted']}")
+        self.balance_lbl.setText("checking…")
+        self.balance_lbl.setToolTip("")
+        factory, base_url = self._client_factory(), self._base_url
+
+        def run() -> None:
+            try:
+                outcome = (key, factory(key, base_url).balance(), None)
+            except LlmError as e:
+                outcome = (key, None, e.message)
+            except Exception as e:  # noqa: BLE001
+                outcome = (key, None, f"Balance check failed: {type(e).__name__}")
+            self._emit_balance(outcome)
+
+        threading.Thread(target=run, name="llm-balance", daemon=True).start()
+
+    def _emit_balance(self, outcome) -> None:
+        log.info("llm: balance check %s", "ok" if outcome[1] is not None else "failed")
+        try:
+            self._balance_ready.emit(outcome)
+        except RuntimeError:  # panel closed meanwhile
+            pass
+
+    def _show_balance(self, outcome) -> None:
+        _key, bal, error = outcome
+        self.balance_btn.setEnabled(True)
+        if bal is None:
+            self.balance_lbl.setStyleSheet(f"color: {COLORS['muted']}")
+            self.balance_lbl.setText("—")
+            self.balance_lbl.setToolTip(error or "Could not check the balance (no connection?)")
+        elif bal.available:
+            self.balance_lbl.setStyleSheet(f"color: {COLORS['text']}")
+            self.balance_lbl.setText(escape(bal.text))
+            self.balance_lbl.setToolTip("Credit left on your DeepSeek account")
+        else:
+            self.balance_lbl.setStyleSheet(f"color: {STATUS_COLORS[Status.ERROR]}")
+            self.balance_lbl.setText(
+                f"{escape(bal.text)} — empty · "
+                f"<a href='{TOP_UP_URL}' style='color:{COLORS['accent']}'>Top up</a>")
+            self.balance_lbl.setToolTip("Answers fail until you add credit on your DeepSeek "
+                                        "account.")
 
     def _test(self) -> None:
         key = self.key_edit.text().strip()
@@ -148,10 +315,12 @@ class ApiSection(Section):
         self.test_btn.setEnabled(False)
         self.result.setStyleSheet(f"color: {COLORS['muted']}")
         self.result.setText("Testing…")
-        factory = self._llm._factory if self._llm is not None else DeepSeekClient
+        factory = self._client_factory()
         base_url = self._base_url
+        self.balance_btn.setEnabled(False)
 
         def run() -> None:
+            bal = None
             try:
                 client = factory(key, base_url)
                 models = client.list_models()
@@ -171,7 +340,8 @@ class ApiSection(Section):
             try:
                 self._tested.emit(outcome)
             except RuntimeError:  # panel closed meanwhile
-                pass
+                return
+            self._emit_balance((key, bal, None if outcome[0] is not False else outcome[1]))
 
         threading.Thread(target=run, name="llm-test", daemon=True).start()
 
@@ -189,6 +359,8 @@ class ApiSection(Section):
 
 class PromptSection(Section):
     title = "System Prompt"
+    icon = "message-square-text"
+    expanding = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -200,15 +372,9 @@ class PromptSection(Section):
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         self.editor = QPlainTextEdit()
-        self.editor.setMinimumHeight(180)
-        reset = QPushButton("Reset to default")
-        reset.clicked.connect(self.reset_defaults)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        row.addWidget(reset)
+        self.editor.setMinimumHeight(260)  # grows with the window; Reset Section restores it
         lay.addWidget(hint)
-        lay.addWidget(self.editor)
-        lay.addLayout(row)
+        lay.addWidget(self.editor, 1)
 
     def load(self, settings: Settings) -> None:
         self.editor.setPlainText(settings.llm.system_prompt)
@@ -223,6 +389,7 @@ class PromptSection(Section):
 
 class AudioSection(Section):
     title = "Audio"
+    icon = "audio-lines"
 
     def __init__(self, capture=None) -> None:
         super().__init__()
@@ -236,12 +403,11 @@ class AudioSection(Section):
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
-        grid = QGridLayout()
-        grid.setColumnStretch(1, 1)
+        grid = form_grid()
         self.mic_combo = QComboBox()
         self.loop_combo = QComboBox()
-        self.mic_meter = LevelMeter("Microphone level")
-        self.loop_meter = LevelMeter("Call audio level")
+        self.mic_meter = LevelMeter("Microphone level", "mic")
+        self.loop_meter = LevelMeter("Call audio level", "volume-2")
         self.mic_state = QLabel()
         self.loop_state = QLabel()
         for lbl in (self.mic_state, self.loop_state):
@@ -352,6 +518,7 @@ def _fill(combo: QComboBox, names, default: str | None, selected: str) -> None:
 
 class HotkeysSection(Section):
     title = "Hotkeys"
+    icon = "keyboard"
 
     def __init__(self, hotkeys=None) -> None:
         super().__init__()
@@ -359,18 +526,20 @@ class HotkeysSection(Section):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         hint = QLabel("Work from any app, even while this window is hidden. Click a box and "
-                      "press the new combination; use ✕ to turn a hotkey off.")
+                      "press the new combination; use the × button to turn a hotkey off.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)
-        grid = QGridLayout()
-        grid.setColumnStretch(1, 1)
+        grid = form_grid()
         self.edits: dict[str, QKeySequenceEdit] = {}
         self.problems: dict[str, QLabel] = {}
         for row, (action, label) in enumerate(HOTKEY_LABELS.items()):
             edit = QKeySequenceEdit()
             edit.setMaximumSequenceLength(1)
             edit.setClearButtonEnabled(True)
+            clear = edit.findChild(QAction, "_q_qlineeditclearaction")
+            if clear is not None:
+                clear.setIcon(icons.icon("x", "muted"))
             edit.keySequenceChanged.connect(self._validate)
             problem = QLabel()
             problem.setStyleSheet(f"color: {STATUS_COLORS[Status.ERROR]}")
@@ -420,6 +589,7 @@ class HotkeysSection(Section):
             label = self.problems[action]
             label.setText(problem)
             label.setVisible(bool(problem))
+        self.problems_changed.emit(self.has_problems())
 
     def has_problems(self) -> bool:
         return any(lbl.text() for lbl in self.problems.values())
@@ -433,14 +603,14 @@ MODEL_LABELS = {
 
 class TranscriptionSection(Section):
     title = "Transcription"
+    icon = "captions"
 
     def __init__(self, transcription=None) -> None:
         super().__init__()
         self._service = transcription
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        grid = QGridLayout()
-        grid.setColumnStretch(1, 1)
+        grid = form_grid()
 
         self.model_combo = QComboBox()
         for name in ASR_MODELS:
@@ -460,6 +630,11 @@ class TranscriptionSection(Section):
                                                ("CPU threads", self.threads))):
             grid.addWidget(QLabel(label), row, 0)
             grid.addWidget(widget, row, 1)
+        self.ask_save = QCheckBox("Ask to save the transcript (with an AI summary) when "
+                                  "closing or clearing it")
+        self.ask_save.setToolTip("Saved as a Markdown file in a folder you choose. Off: the "
+                                 "transcript is never written to disk.")
+        grid.addWidget(self.ask_save, 3, 0, 1, 2)
         lay.addLayout(grid)
 
         self.state = QLabel()
@@ -475,11 +650,13 @@ class TranscriptionSection(Section):
         self.model_combo.setCurrentIndex(max(0, self.model_combo.findData(a.model)))
         self.pause_ms.setValue(a.endpoint_silence_ms)
         self.threads.setValue(a.cpu_threads)
+        self.ask_save.setChecked(settings.saving.ask_on_close)
 
     def apply(self, settings: Settings) -> None:
         settings.asr.model = self.model_combo.currentData() or DEFAULT_ASR_MODEL
         settings.asr.endpoint_silence_ms = self.pause_ms.value()
         settings.asr.cpu_threads = self.threads.value()
+        settings.saving.ask_on_close = self.ask_save.isChecked()
 
     def reset_defaults(self) -> None:
         self.load(Settings())
@@ -494,8 +671,254 @@ class TranscriptionSection(Section):
         self.state.setText(text + ". Models download once and stay on this PC.")
 
 
+class UsageSection(Section):
+    """Read-only: estimated DeepSeek cost per day for the last 30 days."""
+
+    title = "Usage"
+    icon = "chart-column"
+    resettable = False
+    DAYS = 30
+
+    def __init__(self, usage: UsageLog | None = None) -> None:
+        super().__init__()
+        self._usage = usage
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        self.totals_lbl = QLabel()
+        self.today_lbl = QLabel()
+        self.today_lbl.setObjectName("muted")
+        totals = QHBoxLayout()
+        totals.addWidget(self.totals_lbl, 1)
+        totals.addWidget(self.today_lbl)
+        lay.addLayout(totals)
+        caption = QLabel(f"Estimated cost per day, last {self.DAYS} days (USD)")
+        caption.setObjectName("panelTitle")
+        lay.addWidget(caption)
+        self.chart = UsageChart()
+        lay.addWidget(self.chart)
+        self.note = QLabel()
+        self.note.setObjectName("muted")
+        self.note.setWordWrap(True)
+        lay.addWidget(self.note)
+
+    def load(self, settings: Settings) -> None:
+        self.refresh()
+
+    def refresh(self, today=None) -> None:
+        usage = self._usage or UsageLog(paths.usage_file())
+        days = usage.last_days(self.DAYS, today)
+        total, today_usage = usage.totals(self.DAYS, today)
+        self.chart.set_days(days)
+        plural = "" if total.requests == 1 else "s"
+        self.totals_lbl.setText(
+            f"<b>{format_usd(total.cost)}</b> in the last {self.DAYS} days · "
+            f"{total.requests} request{plural} · {format_tokens(total.tokens)}")
+        self.today_lbl.setText(f"Today {format_usd(today_usage.cost)}")
+        first = usage.first_day()
+        since = f"{first.day} {first:%b %Y}" if first else "today"
+        self.note.setText(
+            "Estimated from DeepSeek's list prices (off-peak discount included; Chinese "
+            f"holidays are not detected). Counted on this PC since {since}. Requests stopped "
+            "before the end report no usage, so they aren't counted. Your exact bill is on "
+            "platform.deepseek.com.")
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self.refresh()  # new requests may have finished since the panel opened
+        super().showEvent(event)
+
+
+class _InterviewRow(QTreeWidgetItem):
+    """Sorts Date by the real time and Length by minutes, not by their text."""
+
+    def __lt__(self, other: QTreeWidgetItem) -> bool:
+        col = self.treeWidget().sortColumn() if self.treeWidget() else 0
+        if col in (1, 2):
+            role = Qt.ItemDataRole.UserRole
+            return self.data(col, role) < other.data(col, role)
+        return self.text(col).lower() < other.text(col).lower()
+
+
+class InterviewsSection(Section):
+    """Saved interviews: open (read-only view), rename, delete. Acts immediately."""
+
+    title = "Interviews"
+    icon = "file-text"
+    resettable = False
+    expanding = True
+
+    def __init__(self, library: InterviewLibrary | None = None) -> None:
+        super().__init__()
+        self._library = library
+        self._font_size = 10
+        self._save_key = ""
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Name", "Date", "Length"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setAlternatingRowColors(False)
+        self.tree.setSortingEnabled(True)
+        header = self.tree.header()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(False)
+        self.tree.itemSelectionChanged.connect(self._update_buttons)
+        self.tree.itemActivated.connect(lambda *_: self.open_selected())  # double-click/Enter
+        body.addWidget(self.tree, 1)
+
+        side = QVBoxLayout()
+        side.setSpacing(8)
+        self.open_btn = QPushButton(icons.icon("eye"), "Open")
+        self.rename_btn = QPushButton(icons.icon("pencil"), "Rename")
+        self.delete_btn = QPushButton(icons.icon("trash-2"), "Delete")
+        self.folder_btn = QPushButton(icons.icon("folder-open"), "Show in folder")
+        self.open_btn.clicked.connect(self.open_selected)
+        self.rename_btn.clicked.connect(self.rename_selected)
+        self.delete_btn.clicked.connect(self.delete_selected)
+        self.folder_btn.clicked.connect(
+            lambda: self.selected() and show_in_folder(self.selected().file))
+        for b in (self.open_btn, self.rename_btn, self.delete_btn, self.folder_btn):
+            b.setMinimumSize(140, 34)
+            b.setStyleSheet("text-align: left; padding-left: 10px;")
+            side.addWidget(b)
+        side.addStretch(1)
+        body.addLayout(side)
+        lay.addLayout(body, 1)
+
+        self.empty_lbl = QLabel()
+        self.empty_lbl.setObjectName("muted")
+        self.empty_lbl.setWordWrap(True)
+        lay.addWidget(self.empty_lbl)
+        hint = QLabel("Changes here apply immediately (Save and Cancel don't affect them). "
+                      "Delete removes the file permanently.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        rename = QAction(self.tree)
+        rename.setShortcut(QKeySequence(Qt.Key.Key_F2))
+        rename.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        rename.triggered.connect(self.rename_selected)
+        self.tree.addAction(rename)
+        delete = QAction(self.tree)
+        delete.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
+        delete.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        delete.triggered.connect(self.delete_selected)
+        self.tree.addAction(delete)
+
+    @property
+    def library(self) -> InterviewLibrary:
+        if self._library is None:
+            self._library = InterviewLibrary(paths.library_file())
+        return self._library
+
+    def load(self, settings: Settings) -> None:
+        self._font_size = settings.display.font_size
+        self._save_key = hk.describe(settings.hotkeys.get("save_interview", ""))
+        self.refresh()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self.refresh()  # files may have been saved, moved or deleted meanwhile
+        super().showEvent(event)
+
+    def refresh(self, select: str | None = None) -> None:
+        current = select or (self.selected().path if self.selected() else None)
+        self.tree.setSortingEnabled(False)
+        self.tree.clear()
+        muted = QColor(COLORS["muted"])
+        for e in self.library.entries():
+            started = e.started_at
+            name = e.name if e.exists else f"{e.name} (missing)"
+            item = _InterviewRow([name, f"{started.day} {started:%b %Y, %H:%M}",
+                                  f"{e.minutes} min"])
+            item.setData(0, Qt.ItemDataRole.UserRole, e.path)
+            item.setData(1, Qt.ItemDataRole.UserRole, e.started)  # ISO: sorts by time
+            item.setData(2, Qt.ItemDataRole.UserRole, e.minutes)
+            tip = e.path if e.exists else f"{e.path}\nThe file was moved or deleted."
+            for col in range(3):
+                item.setToolTip(col, tip)
+                if not e.exists:
+                    item.setForeground(col, muted)
+            self.tree.addTopLevelItem(item)
+            if current and e.path == current:
+                self.tree.setCurrentItem(item)
+        self.tree.setSortingEnabled(True)
+        self.tree.sortByColumn(1, Qt.SortOrder.DescendingOrder)
+        empty = self.tree.topLevelItemCount() == 0
+        key = f" ({self._save_key})" if self._save_key else ""
+        self.empty_lbl.setText(f"No saved interviews yet. Use Save{key} or save when "
+                               "closing." if empty else "")
+        self.empty_lbl.setVisible(empty)
+        self._update_buttons()
+
+    def selected(self) -> Entry | None:
+        item = self.tree.currentItem()
+        if item is None or not item.isSelected():
+            return None
+        return self.library.get(item.data(0, Qt.ItemDataRole.UserRole))
+
+    def _update_buttons(self) -> None:
+        e = self.selected()
+        exists = e is not None and e.exists
+        self.open_btn.setEnabled(exists)
+        self.rename_btn.setEnabled(exists)
+        self.folder_btn.setEnabled(e is not None)
+        self.delete_btn.setEnabled(e is not None)
+        self.delete_btn.setText("Delete" if e is None or exists else "Remove from list")
+
+    # --- actions -----------------------------------------------------------------------------
+    def open_selected(self) -> None:
+        e = self.selected()
+        if e is None or not e.exists:
+            return
+        InterviewViewer(e.file, self._font_size, self).exec()
+
+    def rename_selected(self) -> None:
+        e = self.selected()
+        if e is None or not e.exists:
+            return
+        name, ok = QInputDialog.getText(self, "Rename interview", "Name:", text=e.name)
+        if not ok or name.strip() == e.name:
+            return
+        try:
+            new = self.library.rename(e.file, name)
+        except LibraryError as err:
+            QMessageBox.warning(self, "Rename interview", str(err))
+            return
+        self.refresh(select=str(new))
+
+    def delete_selected(self) -> None:
+        e = self.selected()
+        if e is None:
+            return
+        if not e.exists:
+            self.library.forget(e.file)
+            self.refresh()
+            return
+        answer = QMessageBox.question(
+            self, "Delete interview",
+            f"Delete “{e.name}” permanently?\n\nThis can't be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.library.delete(e.file)
+        except LibraryError as err:
+            QMessageBox.warning(self, "Delete interview", str(err))
+        self.refresh()
+
+
 class AboutSection(Section):
     title = "About"
+    icon = "info"
 
     def __init__(self) -> None:
         super().__init__()
@@ -524,21 +947,29 @@ class AboutSection(Section):
 
 class DisplaySection(Section):
     title = "Display"
+    icon = "monitor"
 
     def __init__(self) -> None:
         super().__init__()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        grid = QGridLayout()
-        grid.setColumnStretch(1, 1)
+        grid = form_grid()
 
         self.font_size = QSpinBox()
         self.font_size.setRange(8, 20)
         self.font_size.setSuffix(" pt")
+        self.font_size.setToolTip("Text size of the transcript and the suggested answer. "
+                                  "Other text uses the standard Windows size.")
         self.on_top = QCheckBox("Keep the full window on top of other apps")
+        self.timestamps = QCheckBox("Show the time at the start of each transcript turn")
+        self.action_buttons = QCheckBox(
+            "Show the action buttons (Suggest, Regenerate, Copy, Clear, Pause, Save)")
+        self.action_buttons.setToolTip("When hidden, use the hotkeys. Settings stays in the "
+                                       "window's header.")
         self.compact = QCheckBox("Compact window")
         self.compact.setToolTip("Small window, always on top: the answer plus the last few "
-                                "transcript lines. Also switched by the ⤡ button.")
+                                "transcript lines. Also switched by the button in the "
+                                "window header.")
         self.opacity = QSlider(Qt.Orientation.Horizontal)
         self.opacity.setRange(30, 100)
         self.opacity.setSingleStep(5)
@@ -551,18 +982,22 @@ class DisplaySection(Section):
         opacity_row.addWidget(self.opacity, 1)
         opacity_row.addWidget(self.opacity_lbl)
 
-        grid.addWidget(QLabel("Font size"), 0, 0)
+        grid.addWidget(QLabel("Transcript & answer font"), 0, 0)
         grid.addWidget(self.font_size, 0, 1)
-        grid.addWidget(self.on_top, 1, 0, 1, 2)
-        grid.addWidget(self.compact, 2, 0, 1, 2)
-        grid.addWidget(QLabel("Compact opacity"), 3, 0)
-        grid.addLayout(opacity_row, 3, 1)
+        grid.addWidget(self.timestamps, 1, 0, 1, 2)
+        grid.addWidget(self.action_buttons, 2, 0, 1, 2)
+        grid.addWidget(self.on_top, 3, 0, 1, 2)
+        grid.addWidget(self.compact, 4, 0, 1, 2)
+        grid.addWidget(QLabel("Compact opacity"), 5, 0)
+        grid.addLayout(opacity_row, 5, 1)
         lay.addLayout(grid)
 
     def load(self, settings: Settings) -> None:
         d = settings.display
         self.font_size.setValue(d.font_size)
         self.on_top.setChecked(d.always_on_top)
+        self.timestamps.setChecked(d.show_timestamps)
+        self.action_buttons.setChecked(d.show_action_buttons)
         self.compact.setChecked(d.compact_mode)
         self.opacity.setValue(round(d.opacity * 100))
         self.opacity_lbl.setText(f"{self.opacity.value()}%")
@@ -571,6 +1006,8 @@ class DisplaySection(Section):
         d = settings.display
         d.font_size = self.font_size.value()
         d.always_on_top = self.on_top.isChecked()
+        d.show_timestamps = self.timestamps.isChecked()
+        d.show_action_buttons = self.action_buttons.isChecked()
         d.compact_mode = self.compact.isChecked()
         d.opacity = self.opacity.value() / 100
 
@@ -582,7 +1019,9 @@ class SettingsPanel(QDialog):
     saved = Signal(object)  # Settings
 
     def __init__(self, settings: Settings, parent: QWidget | None = None,
-                 capture=None, transcription=None, llm=None, hotkeys=None) -> None:
+                 capture=None, transcription=None, llm=None, hotkeys=None,
+                 usage: UsageLog | None = None,
+                 library: InterviewLibrary | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setModal(True)
@@ -595,57 +1034,128 @@ class SettingsPanel(QDialog):
             TranscriptionSection(transcription),
             HotkeysSection(hotkeys),
             DisplaySection(),
+            UsageSection(usage),
+            InterviewsSection(library),
             AboutSection(),
         ]
 
-        body = QWidget()
-        body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(14, 4, 14, 14)
-        body_lay.setSpacing(8)
-        for sec in self.sections:
+        self.nav = QListWidget()
+        self.nav.setObjectName("settingsNav")
+        self.nav.setIconSize(QSize(16, 16))
+        self.nav.setFixedWidth(200)
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pages = QStackedWidget()
+        for row, sec in enumerate(self.sections):
+            item = QListWidgetItem(icons.icon(sec.icon, "muted"), sec.title)
+            item.setSizeHint(QSize(0, 34))
+            self.nav.addItem(item)
+            page = QWidget()
+            page_lay = QVBoxLayout(page)
+            page_lay.setContentsMargins(18, 14, 18, 14)
+            page_lay.setSpacing(10)
             header = QLabel(sec.title)
-            header.setObjectName("sectionHeader")
-            body_lay.addWidget(header)
-            body_lay.addWidget(sec)
+            header.setObjectName("pageTitle")
+            page_lay.addWidget(header)
+            page_lay.addWidget(sec, 1 if sec.expanding else 0)
+            if not sec.expanding:
+                page_lay.addStretch(1)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(page)
+            self.pages.addWidget(scroll)
+            sec.problems_changed.connect(lambda bad, i=row: self._mark_problem(i, bad))
             sec.load(self._settings)
-        body_lay.addStretch(1)
+        self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
+        # numbers don't need a page-wide field
+        for spin in self.pages.findChildren(QAbstractSpinBox):
+            spin.setMaximumWidth(180)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(body)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self.nav)
+        body.addWidget(self.pages, 1)
 
         footer = QHBoxLayout()
-        footer.setContentsMargins(14, 8, 14, 12)
-        restore = QPushButton("Restore Defaults")
-        cancel = QPushButton("Cancel")
-        save = QPushButton("Save")
-        save.setObjectName("primary")
-        save.setDefault(True)
-        restore.clicked.connect(self._restore_defaults)
-        cancel.clicked.connect(self.reject)
-        save.clicked.connect(self._save)
-        footer.addWidget(restore)
+        footer.setContentsMargins(16, 12, 16, 14)
+        footer.setSpacing(10)
+        self.reset_btn = QPushButton("Reset Section")
+        self.reset_btn.setToolTip("Restore the defaults of the section shown "
+                                  "(the API key is kept)")
+        self.save_btn = QPushButton("Save")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.setDefault(True)
+        self.save_btn.setToolTip("Apply the changes and close")
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setToolTip("Close without applying changes made since the last Apply")
+        self.apply_btn = QPushButton("Apply")
+        self.apply_btn.setToolTip("Apply the changes and keep Settings open")
+        for b in (self.reset_btn, self.save_btn, self.cancel_btn, self.apply_btn):
+            b.setMinimumSize(*FOOTER_BUTTON)
+            b.setAutoDefault(False)
+        self.save_btn.setDefault(True)
+        self.reset_btn.clicked.connect(self.reset_current_section)
+        self.nav.currentRowChanged.connect(
+            lambda _row: self.reset_btn.setEnabled(self.current_section.resettable))
+        self.cancel_btn.clicked.connect(self.reject)
+        self.apply_btn.clicked.connect(self.apply_changes)
+        self.save_btn.clicked.connect(self._save)
+        footer.addWidget(self.reset_btn)
         footer.addStretch(1)
-        footer.addWidget(cancel)
-        footer.addWidget(save)
+        footer.addWidget(self.save_btn)  # Windows order: OK, Cancel, Apply
+        footer.addWidget(self.cancel_btn)
+        footer.addWidget(self.apply_btn)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addWidget(scroll, 1)
+        lay.addLayout(body, 1)
+        sep = QWidget()
+        sep.setObjectName("separator")
+        sep.setFixedHeight(1)
+        lay.addWidget(sep)
         lay.addLayout(footer)
 
+        titles = [sec.title for sec in self.sections]
+        last = settings.window.settings_panel_section
+        self.nav.setCurrentRow(titles.index(last) if last in titles else 0)
+        self.setMinimumSize(*PANEL_MIN)
         size = settings.window.settings_panel_size
-        self.resize(QSize(*size) if len(size) == 2 else QSize(520, 640))
+        w, h = size if len(size) == 2 else PANEL_DEFAULT
+        self.resize(max(w, PANEL_MIN[0]), max(h, PANEL_MIN[1]))
 
-    def _restore_defaults(self) -> None:
-        for sec in self.sections:
-            sec.reset_defaults()
+    @property
+    def current_section(self) -> Section:
+        return self.sections[max(0, self.nav.currentRow())]
 
-    def _save(self) -> None:
+    def show_section(self, title: str) -> None:
+        for i, sec in enumerate(self.sections):
+            if sec.title == title:
+                self.nav.setCurrentRow(i)
+
+    def reset_current_section(self) -> None:
+        self.current_section.reset_defaults()
+
+    def _mark_problem(self, row: int, bad: bool) -> None:
+        sec = self.sections[row]
+        item = self.nav.item(row)
+        if item is not None:
+            item.setIcon(icons.icon(sec.icon, STATUS_COLORS[Status.ERROR] if bad else "muted"))
+            item.setToolTip("Needs attention" if bad else "")
+
+    def remember_view(self, window_state) -> None:
+        """Store size and last section so the panel reopens the same way."""
+        window_state.settings_panel_size = [self.width(), self.height()]
+        window_state.settings_panel_section = self.current_section.title
+
+    def apply_changes(self) -> None:
+        """Apply every section now; the app gets its own copy (later edits don't leak)."""
         for sec in self.sections:
             sec.apply(self._settings)
-        self._settings.window.settings_panel_size = [self.width(), self.height()]
-        self.saved.emit(self._settings)
+        self.remember_view(self._settings.window)
+        self.saved.emit(copy.deepcopy(self._settings))
+
+    def _save(self) -> None:
+        self.apply_changes()
         self.accept()

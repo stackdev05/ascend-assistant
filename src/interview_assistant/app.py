@@ -6,20 +6,25 @@ import logging
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRect, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEventLoop, QObject, QRect, QStandardPaths, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QProgressDialog
 
 from .asr.service import TranscriptionService
 from .asr.transcriber import Transcript
 from .audio.capture import AudioCapture, SourceState
 from .config import paths, secrets
 from .config import settings as settings_mod
+from .config.defaults import APP_DISPLAY_NAME
 from .config.settings import Settings
+from .core import export
 from .core.health import SOURCE_LABELS, HealthInputs, HealthMonitor
 from .core.hotkeys import HotkeyManager, describe
+from .core.library import InterviewLibrary
 from .core.transcript import Segment, TranscriptStore
+from .core.usage import UsageLog
 from .llm.context import build_messages
 from .llm.deepseek import ErrorKind, LlmError
+from .llm.summary import summary_request
 from .llm.worker import AnswerRequest, LlmWorker
 from .ui.main_window import MainWindow
 from .ui.settings_panel import SettingsPanel
@@ -30,6 +35,14 @@ log = logging.getLogger(__name__)
 NOTICE_S = 6.0  # how long "microphone switched to …" stays next to the status
 HOTKEY_NOTICE_S = 20.0
 SLEEP_GAP_S = 15.0  # the 1 s health tick was silent this long (wall clock) = PC slept
+SUMMARY_TIMEOUT_S = 60.0  # then the interview is saved without a summary
+SAVE_FOLDER_NAME = "Interview Assistant"  # under Documents
+
+
+def _signature(segments: list[Segment]) -> tuple:
+    """Identifies a transcript's content well enough to tell "saved, unchanged since"."""
+    last = segments[-1]
+    return len(segments), last.started_at, last.text
 
 
 class App(QObject):
@@ -37,7 +50,9 @@ class App(QObject):
                  settings_path: Path | None = None, capture: AudioCapture | None = None,
                  transcription: TranscriptionService | None = None,
                  llm: LlmWorker | None = None,
-                 hotkeys: HotkeyManager | None = None) -> None:
+                 hotkeys: HotkeyManager | None = None,
+                 usage_log: UsageLog | None = None,
+                 library: InterviewLibrary | None = None) -> None:
         super().__init__()
         self.qapp = qapp
         self.settings = settings
@@ -56,9 +71,11 @@ class App(QObject):
         # the saved blobs are for the next start.
         self._mode_rects: dict[bool, QRect] = {}
 
-        apply_theme(qapp, settings.display.font_size)
+        apply_theme(qapp)
         self.window = MainWindow()
         self.window.restore_splitter_b64(settings.window.splitter)
+        self.window.set_compact_transcript_height(settings.window.compact_transcript_height)
+        self._apply_display_content(settings)
         self._apply_window_mode(restore_geometry=True)
 
         self.capture = capture or AudioCapture(settings.audio)
@@ -84,6 +101,13 @@ class App(QObject):
         self._last_answer = ""
         self._request_key: str | None = None
         self._rejected_key: str | None = None
+        self._saved_signature: tuple | None = None  # the transcript as last saved
+        # Summaries for saved interviews use their own worker, so they never cancel an answer.
+        self.summary_llm = LlmWorker(client_factory=self.llm._factory, parent=self)
+        self.usage = usage_log or UsageLog(paths.usage_file())
+        self.library = library or InterviewLibrary(paths.library_file())
+        self.llm.usage.connect(self._record_usage)
+        self.summary_llm.usage.connect(self._record_usage)
 
         # Registered in start() (not here) so building an App never grabs global keys.
         self.hotkeys = hotkeys or HotkeyManager(parent=self)
@@ -97,7 +121,9 @@ class App(QObject):
         w.compact_toggled.connect(self.set_compact)
         w.suggest_requested.connect(self.suggest)
         w.regenerate_requested.connect(self.regenerate)
+        w.save_requested.connect(self.save_interview)
         w.closing.connect(self.save_settings)
+        w.close_guard = lambda: self.confirm_save("close")
 
         self._on_audio_status()
 
@@ -140,6 +166,7 @@ class App(QObject):
             "clear_answer": self.clear_answer,
             "toggle_pause": lambda: self.set_paused(not self.paused),
             "toggle_window": self.toggle_window,
+            "save_interview": self.save_interview,
         }
         handler = handlers.get(action)
         if handler is not None:
@@ -193,7 +220,7 @@ class App(QObject):
         self._request_key = key
         self._answer_gen = self.llm.request(
             key, llm.base_url, AnswerRequest(messages, llm.model, llm.max_tokens,
-                                             llm.temperature))
+                                             llm.temperature, llm.thinking))
         log.info("llm: request %d (%s, %d transcript lines)", self._answer_gen,
                  "regenerate" if regenerate else "suggest", len(segments))
 
@@ -228,8 +255,171 @@ class App(QObject):
         self.window.answer.clear()
 
     def clear_transcript(self) -> None:
+        if not self.confirm_save("clear"):
+            return
         self.transcript.clear()
         self.window.transcript.clear()
+        self._saved_signature = None
+
+    def save_interview(self) -> None:
+        """Save button / hotkey: save now and keep going (the transcript stays)."""
+        segments = self.transcript.snapshot()
+        if not segments:
+            self._set_notice("nothing to save yet")
+            self.refresh_health()
+            return
+        if not self.window.isVisible() or self.window.isMinimized():
+            self.activate()  # the hotkey works from other apps: show the dialogs in front
+        path = self._save_interview(segments)
+        if path is not None:
+            self._set_notice(f"interview saved as {path.name}")
+            self.refresh_health()
+
+    # --- saving the interview ------------------------------------------------------------------
+    def confirm_save(self, reason: str) -> bool:
+        """Offer to save the interview before it is closed or cleared ("close" / "clear").
+
+        Returns False when the user cancels (or saving failed): the close/clear must stop."""
+        segments = self.transcript.snapshot()
+        if (not segments or not self.settings.saving.ask_on_close
+                or self.qapp.isSavingSession()  # Windows is logging off: no time to ask
+                or _signature(segments) == self._saved_signature):  # already saved as is
+            return True
+        started, ended = export.time_span(segments)
+        choice = self._ask_save(reason, len(segments), export.describe_span(started, ended))
+        if choice == "discard":
+            return True
+        if choice != "save":
+            return False
+        path = self._save_interview(segments)
+        if path is None:
+            return False  # cancelled or failed: keep everything as it is
+        if reason == "clear":
+            self._set_notice(f"interview saved as {path.name}")
+            self.refresh_health()
+        return True
+
+    def _save_interview(self, segments: list[Segment]) -> Path | None:
+        """Choose a file, write the summary, save. None if cancelled or the write failed."""
+        path = self._choose_save_path(segments[0].started_at)
+        if path is None:
+            return None
+        summary, error = self._summarize(segments)
+        try:
+            export.write_text_atomic(path, export.render_markdown(segments, summary, error))
+        except OSError as e:
+            log.error("could not save the transcript: %s", type(e).__name__)
+            self._show_save_error(path, e)
+            return None
+        log.info("transcript saved (%d lines, summary %s)", len(segments),
+                 "ok" if summary else "unavailable")
+        self.settings.saving.last_folder = str(path.parent)
+        self._saved_signature = _signature(segments)
+        self.library.add(path, segments)
+        return path
+
+    def _ask_save(self, reason: str, lines: int, span: str) -> str:
+        """'save', 'discard' or 'cancel'."""
+        box = QMessageBox(self.window)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(APP_DISPLAY_NAME)
+        what = "closing" if reason == "close" else "clearing the transcript"
+        box.setText(f"Save this interview before {what}?")
+        box.setInformativeText(f"{lines} transcript lines, {span}. It is saved as a Markdown "
+                               "file with an AI summary.")
+        save = box.addButton("Save…", QMessageBox.ButtonRole.AcceptRole)
+        discard = box.addButton("Don't Save", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(save)
+        box.setStyleSheet(  # QMessageBox wraps its text in a narrow column otherwise
+            "QLabel#qt_msgbox_label, QLabel#qt_msgbox_informativelabel { min-width: 320px; }")
+        box.exec()
+        clicked = box.clickedButton()
+        return "save" if clicked is save else "discard" if clicked is discard else "cancel"
+
+    def _default_save_folder(self) -> Path:
+        last = Path(self.settings.saving.last_folder) if self.settings.saving.last_folder else None
+        if last is not None and last.is_dir():
+            return last
+        docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        return Path(docs or Path.home()) / SAVE_FOLDER_NAME
+
+    def _choose_save_path(self, started) -> Path | None:
+        folder = self._default_save_folder()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            folder = Path.home()
+        name, _ = QFileDialog.getSaveFileName(
+            self.window, "Save interview", str(folder / export.default_filename(started)),
+            "Markdown (*.md);;All files (*)")
+        if not name:
+            return None
+        path = Path(name)
+        path = path.with_name(export.safe_filename(path.name))
+        return path if path.suffix else path.with_suffix(".md")
+
+    def _summarize(self, segments: list[Segment]) -> tuple[str | None, str | None]:
+        """(summary, None) or (None, why there is none). Shows progress; can be skipped."""
+        key = secrets.get_api_key()
+        if not key:
+            return None, "no DeepSeek API key is set"
+        llm = self.settings.llm
+        result: dict[str, str] = {}
+        loop = QEventLoop()
+
+        def done(gen: int, text: str) -> None:
+            if gen == gen_box[0]:
+                result["text"] = text
+                loop.quit()
+
+        def failed(gen: int, err: LlmError) -> None:
+            if gen == gen_box[0]:
+                result["error"] = err.message
+                loop.quit()
+
+        dlg = QProgressDialog("Writing the summary…", "Save without summary", 0, 0,
+                              self.window)
+        dlg.setWindowTitle(APP_DISPLAY_NAME)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setMinimumWidth(340)
+        dlg.canceled.connect(lambda: (result.setdefault("error", "skipped"), loop.quit()))
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: (result.setdefault("error", "DeepSeek took too long"),
+                                       loop.quit()))
+        self.summary_llm.finished.connect(done)
+        self.summary_llm.failed.connect(failed)
+        gen_box = [0]
+        try:
+            gen_box[0] = self.summary_llm.request(key, llm.base_url,
+                                                  summary_request(segments, llm.model))
+            dlg.show()
+            timer.start(int(SUMMARY_TIMEOUT_S * 1000))
+            if not result:
+                loop.exec()
+        finally:
+            timer.stop()
+            self.summary_llm.finished.disconnect(done)
+            self.summary_llm.failed.disconnect(failed)
+            dlg.close()
+            dlg.deleteLater()
+        if "text" in result:
+            return result["text"], None
+        self.summary_llm.cancel()
+        return None, result.get("error", "skipped")
+
+    def _show_save_error(self, path: Path, error: OSError) -> None:
+        QMessageBox.warning(self.window, APP_DISPLAY_NAME,
+                            f"Couldn't save the interview to\n{path}\n\n{error.strerror or error}"
+                            "\n\nNothing was closed or cleared.")
+
+    def _record_usage(self, model: str, usage: dict) -> None:
+        counts = self.usage.record(model, usage)
+        log.info("llm: usage %d in (%d cached) + %d out tokens", counts.hit + counts.miss,
+                 counts.hit, counts.output)
 
     def _on_transcript(self, t: Transcript) -> None:
         self.transcript.add(Segment(t.source, t.started_at, t.text))
@@ -265,7 +455,8 @@ class App(QObject):
             state.compact_geometry = w.geometry_b64()
         else:
             state.geometry = w.geometry_b64()
-            state.splitter = w.splitter_b64()  # compact squeezes the transcript: not saved
+        state.splitter = w.splitter_b64()  # the full layout's, also while compact
+        state.compact_transcript_height = w.compact_transcript_height
 
     def _restore_geometry(self) -> None:
         state, w = self.settings.window, self.window
@@ -281,24 +472,33 @@ class App(QObject):
     def open_settings(self) -> None:
         panel = SettingsPanel(self.settings, self.window, capture=self.capture,
                               transcription=self.transcription, llm=self.llm,
-                              hotkeys=self.hotkeys)
+                              hotkeys=self.hotkeys, usage=self.usage, library=self.library)
         panel.saved.connect(self._on_settings_saved)
         panel.exec()
+        panel.remember_view(self.settings.window)  # also after Cancel
         panel.deleteLater()
+
+    def _apply_display_content(self, settings: Settings) -> None:
+        """Display options that change the window's content rather than its mode."""
+        d = settings.display
+        self.window.set_content_font_size(d.font_size)
+        self.window.transcript.set_show_timestamps(d.show_timestamps)
+        self.window.set_action_buttons_visible(d.show_action_buttons)
 
     def _on_settings_saved(self, new: Settings) -> None:
         panel_size = list(new.window.settings_panel_size)
+        panel_section = new.window.settings_panel_section
         new.window = self.settings.window  # window geometry is owned by the main window
+        new.saving.last_folder = self.settings.saving.last_folder
         new.window.settings_panel_size = panel_size
-        font_changed = new.display.font_size != self.settings.display.font_size
+        new.window.settings_panel_section = panel_section
         compact_changed = new.display.compact_mode != self.settings.display.compact_mode
         if compact_changed:
             self._store_geometry()  # into the slot of the mode being left
         old_hotkeys = dict(self.settings.hotkeys)
         self.settings = new
-        if font_changed:
-            apply_theme(self.qapp, new.display.font_size)
-        # on-top / opacity / compact, and re-fits to the new font
+        self._apply_display_content(new)
+        # on-top / opacity / compact
         self._apply_window_mode(restore_geometry=compact_changed)
         self.capture.apply_settings(new.audio)
         self.transcription.apply_settings(new.asr)

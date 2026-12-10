@@ -1,14 +1,19 @@
 """DeepSeek client (OpenAI-compatible API): models, balance, streaming chat, error mapping.
 
-The key is passed in per client and never logged. Reasoning-model "thinking" deltas
-(``reasoning_content``) are ignored: only the answer text is streamed to the UI.
+The key is passed in per client and never logged.
+
+Thinking: DeepSeek's models reason before answering unless told not to, so every request
+says explicitly whether to think. Thinking off (the default) is the fast path for a live
+interview and the only mode where temperature applies. Thinking on uses low effort and a
+larger token cap, because the reasoning counts against max_tokens. The reasoning itself
+(``reasoning_content`` deltas) is never shown: only the answer text is streamed to the UI.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 
@@ -19,6 +24,10 @@ log = logging.getLogger(__name__)
 TIMEOUT_S = 30.0  # connect + gap between streamed chunks
 MAX_RETRIES = 1  # one quick retry on connection errors / 5xx / 429 (SDK backoff)
 TOP_UP_URL = "https://platform.deepseek.com/top_up"
+THINKING_TOKENS = 16_384  # headroom for reasoning on top of the answer's max_tokens
+THINKING_EFFORT = "low"  # the API default ("high") is too slow for a live interview
+THINKING_EXHAUSTED = ("DeepSeek used the whole token budget thinking and gave no answer. "
+                      "Try again, or turn thinking off in Settings → API.")
 
 
 class ErrorKind(Enum):
@@ -113,26 +122,38 @@ class DeepSeekClient:
         return Balance(bool(data.get("is_available")), text or "unknown")
 
     def stream_chat(self, messages: list[dict], model: str, max_tokens: int,
-                    temperature: float, cancel: threading.Event) -> Iterator[str]:
-        """Yield answer text deltas. Setting ``cancel`` (from any thread) stops the stream."""
+                    temperature: float, cancel: threading.Event,
+                    thinking: bool = False,
+                    on_usage: Callable[[dict], None] | None = None) -> Iterator[str]:
+        """Yield answer text deltas. Setting ``cancel`` (from any thread) stops the stream.
+
+        on_usage receives the response's token usage (a dict) when the stream completes;
+        a cancelled stream never gets that far, so it reports nothing."""
+        params = request_params(model, messages, max_tokens, temperature, thinking)
         try:
-            stream = self._sdk.chat.completions.create(
-                model=model, messages=messages, max_tokens=max_tokens,
-                temperature=temperature, stream=True)
+            stream = self._sdk.chat.completions.create(**params)
         except Exception as e:  # noqa: BLE001
             raise map_error(e) from e
         closer = _Closer(stream)
         watcher = threading.Thread(target=_close_on_cancel, args=(cancel, closer),
                                    name="llm-cancel", daemon=True)
         watcher.start()
+        answered = False
+        finish = None
         try:
             for chunk in stream:
                 if cancel.is_set():
                     return
+                usage = getattr(chunk, "usage", None)
+                if usage is not None and on_usage is not None:
+                    on_usage(usage_dict(usage))
                 if not chunk.choices:
                     continue
-                text = getattr(chunk.choices[0].delta, "content", None)
+                choice = chunk.choices[0]
+                finish = getattr(choice, "finish_reason", None) or finish
+                text = getattr(choice.delta, "content", None)
                 if text:
+                    answered = True
                     yield text
         except Exception as e:  # noqa: BLE001
             if cancel.is_set():
@@ -140,6 +161,36 @@ class DeepSeekClient:
             raise map_error(e) from e
         finally:
             closer.close()
+        if thinking and finish == "length" and not answered:
+            raise LlmError(ErrorKind.OTHER, THINKING_EXHAUSTED)
+
+
+def usage_dict(usage) -> dict:
+    """The SDK's usage object (DeepSeek adds cache fields as extras) -> plain dict."""
+    if isinstance(usage, dict):
+        return usage
+    dump = getattr(usage, "model_dump", None)
+    if callable(dump):
+        return dump()
+    return {k: (usage_dict(v) if hasattr(v, "__dict__") else v)
+            for k, v in vars(usage).items()}
+
+
+def request_params(model: str, messages: list[dict], max_tokens: int, temperature: float,
+                   thinking: bool) -> dict:
+    """Chat-completion arguments. Thinking is always stated: the API default is on."""
+    params: dict = {"model": model, "messages": messages, "stream": True,
+                    "stream_options": {"include_usage": True},
+                    "extra_body": {"thinking": {"type": "enabled" if thinking
+                                                else "disabled"}}}
+    if thinking:
+        # temperature has no effect while thinking; the reasoning counts against max_tokens
+        params["reasoning_effort"] = THINKING_EFFORT
+        params["max_tokens"] = max_tokens + THINKING_TOKENS
+    else:
+        params["temperature"] = temperature
+        params["max_tokens"] = max_tokens
+    return params
 
 
 class _Closer:

@@ -32,7 +32,7 @@ from PySide6.QtCore import QObject, Signal
 
 from ..config.settings import AudioSettings
 from . import devices as dev
-from .dsp import Resampler, rms_dbfs, to_mono
+from .dsp import Resampler, peak_dbfs, to_mono
 from .endpoints import CoreAudioProbe, EndpointSnapshot
 
 log = logging.getLogger(__name__)
@@ -411,7 +411,7 @@ class AudioCapture(QObject):
     # --- processing threads ---------------------------------------------------------------
     def _on_pcm(self, source: str, pcm: np.ndarray) -> None:
         now = time.monotonic()
-        db = rms_dbfs(pcm)
+        db = peak_dbfs(pcm)  # meters show peaks: speech fills them, unlike RMS
         last, peak = self._level_acc[source]
         peak = max(peak, db)
         if now - last >= LEVEL_INTERVAL_S:

@@ -1,7 +1,7 @@
 """Per-user data locations.
 
 Roaming  (%APPDATA%\\InterviewAssistant):       settings.json (small, user preferences)
-Local    (%LOCALAPPDATA%\\InterviewAssistant):  models/ (Whisper cache), logs/
+Local    (%LOCALAPPDATA%\\InterviewAssistant):  models/ (Whisper cache), logs/, usage.json
 
 An offline build (packaging/build.ps1 -BundleModel) ships a models/ folder next to the exe;
 when present it is used instead of the per-user cache.
@@ -46,3 +46,13 @@ def models_dir() -> Path:
 
 def logs_dir() -> Path:
     return local_dir() / "logs"
+
+
+def usage_file() -> Path:
+    """DeepSeek token counts and estimated cost per day (no text)."""
+    return local_dir() / "usage.json"
+
+
+def library_file() -> Path:
+    """Index of the interviews the app saved: paths, dates and counts (no text)."""
+    return local_dir() / "interviews.json"

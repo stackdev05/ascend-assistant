@@ -22,6 +22,7 @@ DEFAULT_HOTKEYS: dict[str, str] = {
     "regenerate": "Ctrl+Shift+R",
     "toggle_window": "Ctrl+Shift+H",
     "clear_answer": "Ctrl+Shift+X",
+    "save_interview": "Ctrl+Shift+D",
 }
 
 HOTKEY_LABELS: dict[str, str] = {
@@ -30,6 +31,7 @@ HOTKEY_LABELS: dict[str, str] = {
     "regenerate": "Regenerate answer",
     "toggle_window": "Show / minimize window",
     "clear_answer": "Clear answer",
+    "save_interview": "Save interview",
 }
 
 DEFAULT_SYSTEM_PROMPT = """\

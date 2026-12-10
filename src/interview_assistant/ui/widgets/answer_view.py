@@ -5,6 +5,8 @@ from __future__ import annotations
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QTextBrowser, QVBoxLayout, QWidget
 
+from ..theme import content_font
+
 RENDER_INTERVAL_MS = 50
 CURSOR = " ▍"
 
@@ -17,10 +19,11 @@ class AnswerView(QWidget):
         lay.setSpacing(4)
 
         head = QHBoxLayout()
-        title = QLabel("Suggested answer")
+        self._title = title = QLabel("Suggested answer")
         title.setObjectName("panelTitle")
         self._state = QLabel("")
         self._state.setObjectName("muted")
+        self._state.hide()  # shown only while it says something ("generating…")
         head.addWidget(title)
         head.addStretch(1)
         head.addWidget(self._state)
@@ -36,7 +39,7 @@ class AnswerView(QWidget):
         self._browser.setOpenExternalLinks(False)
         self._browser.setOpenLinks(False)
         self._browser.setPlaceholderText(
-            "Press Suggest Answer (Ctrl+Shift+A) to generate a suggested answer.")
+            "Press Suggest for an answer")  # short: placeholders don't wrap
         lay.addWidget(self._browser, 1)
 
         self._text = ""
@@ -52,7 +55,7 @@ class AnswerView(QWidget):
         self._streaming = True
         self._dirty = True
         self._error.hide()
-        self._state.setText("generating…")
+        self._set_state("generating…")
         self._timer.start()
 
     def append_delta(self, delta: str) -> None:
@@ -63,14 +66,14 @@ class AnswerView(QWidget):
     def finish(self) -> None:
         self._streaming = False
         self._timer.stop()
-        self._state.setText("")
+        self._set_state("")
         self._dirty = True
         self._render()
 
     def show_error(self, message: str) -> None:
         self._streaming = False
         self._timer.stop()
-        self._state.setText("")
+        self._set_state("")
         self._error.setText(message)
         self._error.show()
         self._dirty = True
@@ -80,10 +83,30 @@ class AnswerView(QWidget):
         self._timer.stop()
         self._streaming = False
         self._text = ""
-        self._state.setText("")
+        self._set_state("")
         self._error.hide()
         self._browser.clear()
         self._dirty = False
+
+    def set_content_font_size(self, point_size: int) -> None:
+        """The answer text follows the Font size setting; Markdown headings scale from it."""
+        if self._browser.font().pointSize() == point_size:
+            return
+        self._browser.setFont(content_font(point_size))
+        if self._text:
+            self._dirty = True
+            self._render()
+
+    def content_font_size(self) -> int:
+        return self._browser.font().pointSize()
+
+    def set_title_visible(self, visible: bool) -> None:
+        """Compact mode hides the "Suggested answer" title to save a line."""
+        self._title.setVisible(visible)
+
+    def _set_state(self, text: str) -> None:
+        self._state.setText(text)
+        self._state.setVisible(bool(text))
 
     def set_placeholder(self, text: str) -> None:
         self._browser.setPlaceholderText(text)

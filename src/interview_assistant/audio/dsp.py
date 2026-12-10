@@ -34,6 +34,14 @@ class Resampler:
         return self._stream.resample_chunk(mono)
 
 
+def peak_dbfs(x: np.ndarray) -> float:
+    """Peak sample level in dBFS (what level meters show: speech peaks -25..-3 dBFS)."""
+    if x.size == 0:
+        return SILENCE_DB
+    peak = float(np.max(np.abs(x)))
+    return SILENCE_DB if peak <= 1e-6 else max(SILENCE_DB, 20.0 * math.log10(peak))
+
+
 def rms_dbfs(x: np.ndarray) -> float:
     if x.size == 0:
         return SILENCE_DB
