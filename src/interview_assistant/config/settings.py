@@ -1,0 +1,176 @@
+"""Persistent user settings: typed dataclasses <-> JSON, tolerant load, atomic save.
+
+Loading never fails: a missing file gives defaults; a corrupt file is renamed to
+settings.json.bad-<timestamp> and defaults are used; unknown keys are ignored; missing or
+wrongly-typed values fall back to their defaults. The API key is NOT stored here (see
+secrets.py).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import os
+import tempfile
+import time
+import typing
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import paths
+from .defaults import (
+    DEEPSEEK_BASE_URL,
+    DEFAULT_ASR_MODEL,
+    DEFAULT_HOTKEYS,
+    DEFAULT_LLM_MODEL,
+    DEFAULT_SYSTEM_PROMPT,
+)
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+
+
+@dataclass
+class LlmSettings:
+    model: str = DEFAULT_LLM_MODEL
+    base_url: str = DEEPSEEK_BASE_URL
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    context_minutes: int = 10  # transcript window sent with each request
+    max_context_chars: int = 12_000  # ~3000 tokens hard cap
+    max_tokens: int = 600
+    temperature: float = 0.7
+
+
+@dataclass
+class AudioSettings:
+    mic_device: str = ""  # device name; "" = Windows default
+    loopback_device: str = ""  # render device name; "" = Windows default speakers
+    keepalive: bool = True  # silent output stream so loopback delivers frames continuously
+
+
+@dataclass
+class AsrSettings:
+    model: str = DEFAULT_ASR_MODEL
+    cpu_threads: int = 4
+    beam_size: int = 1
+    endpoint_silence_ms: int = 600
+    max_utterance_s: float = 12.0
+
+
+@dataclass
+class DisplaySettings:
+    always_on_top: bool = False
+    opacity: float = 1.0  # 0.3..1.0
+    font_size: int = 10  # points
+    compact_mode: bool = False
+    privacy_mode: bool = False
+
+
+@dataclass
+class WindowState:
+    geometry: str = ""  # base64 QByteArray from saveGeometry()
+    compact_geometry: str = ""
+    splitter: str = ""  # base64 QByteArray from QSplitter.saveState()
+    settings_panel_size: list[int] = field(default_factory=list)
+
+
+@dataclass
+class Settings:
+    schema_version: int = SCHEMA_VERSION
+    llm: LlmSettings = field(default_factory=LlmSettings)
+    audio: AudioSettings = field(default_factory=AudioSettings)
+    asr: AsrSettings = field(default_factory=AsrSettings)
+    display: DisplaySettings = field(default_factory=DisplaySettings)
+    hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
+    window: WindowState = field(default_factory=WindowState)
+
+    def to_dict(self) -> dict:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Settings:
+        s = _from_dict(cls, data)
+        _migrate(s, data)
+        # Every action always has a hotkey entry (new actions added in later versions).
+        s.hotkeys = {**DEFAULT_HOTKEYS, **{k: v for k, v in s.hotkeys.items()
+                                           if k in DEFAULT_HOTKEYS and isinstance(v, str)}}
+        s.display.opacity = min(1.0, max(0.3, float(s.display.opacity)))
+        s.display.font_size = min(20, max(8, int(s.display.font_size)))
+        return s
+
+
+def _from_dict(cls: type, data: object):
+    default = cls()
+    if not isinstance(data, dict):
+        return default
+    hints = typing.get_type_hints(cls)
+    values = {}
+    for f in dataclasses.fields(cls):
+        if f.name not in data:
+            continue
+        hint = hints[f.name]
+        raw = data[f.name]
+        if dataclasses.is_dataclass(hint):
+            values[f.name] = _from_dict(hint, raw)
+        elif _type_ok(hint, raw):
+            values[f.name] = float(raw) if hint is float else raw
+        else:
+            log.warning("settings: ignoring %s=%r (expected %s)", f.name, raw, hint)
+    return dataclasses.replace(default, **values)
+
+
+def _type_ok(hint, value) -> bool:
+    origin = typing.get_origin(hint) or hint
+    if hint is float:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if hint is int:
+        return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, origin)
+
+
+def _migrate(s: Settings, raw: dict) -> None:
+    """Upgrade older schema versions in place. Add steps as the schema evolves."""
+    s.schema_version = SCHEMA_VERSION
+
+
+def load(path: Path | None = None) -> Settings:
+    path = path or paths.settings_file()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return Settings()
+    except OSError as e:
+        log.error("settings: cannot read %s: %s; using defaults", path, e)
+        return Settings()
+    try:
+        return Settings.from_dict(json.loads(text))
+    except (json.JSONDecodeError, TypeError, ValueError) as e:
+        backup = path.with_name(f"{path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
+        log.error("settings: corrupt file (%s); moved to %s, using defaults", e, backup.name)
+        try:
+            path.replace(backup)
+        except OSError:
+            pass
+        return Settings()
+
+
+def save(settings: Settings, path: Path | None = None) -> None:
+    """Atomic write: temp file in the same folder, then os.replace."""
+    path = path or paths.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(settings.to_dict(), indent=2, ensure_ascii=False)
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

@@ -1,0 +1,84 @@
+import json
+
+from interview_assistant.config import paths
+from interview_assistant.config import settings as sm
+from interview_assistant.config.defaults import DEFAULT_HOTKEYS, DEFAULT_LLM_MODEL
+
+
+def test_paths_follow_env(tmp_path):
+    assert paths.settings_file() == tmp_path / "roaming" / "InterviewAssistant" / "settings.json"
+    assert paths.models_dir() == tmp_path / "local" / "InterviewAssistant" / "models"
+
+
+def test_missing_file_gives_defaults(tmp_path):
+    s = sm.load(tmp_path / "nope.json")
+    assert s == sm.Settings()
+    assert s.llm.model == DEFAULT_LLM_MODEL
+    assert s.hotkeys == DEFAULT_HOTKEYS
+
+
+def test_roundtrip(tmp_path):
+    p = tmp_path / "s.json"
+    s = sm.Settings()
+    s.llm.system_prompt = "Be brief."
+    s.display.opacity = 0.75
+    s.display.privacy_mode = True
+    s.audio.mic_device = "Headset Mic"
+    s.hotkeys["suggest"] = "Ctrl+Alt+Q"
+    s.window.settings_panel_size = [600, 700]
+    sm.save(s, p)
+    assert sm.load(p) == s
+
+
+def test_save_is_atomic_and_leaves_no_temp_files(tmp_path):
+    p = tmp_path / "cfg" / "s.json"
+    sm.save(sm.Settings(), p)
+    sm.save(sm.Settings(), p)
+    assert [f.name for f in p.parent.iterdir()] == ["s.json"]
+
+
+def test_corrupt_file_is_backed_up(tmp_path):
+    p = tmp_path / "s.json"
+    p.write_text("{not json", encoding="utf-8")
+    assert sm.load(p) == sm.Settings()
+    assert not p.exists()
+    assert len(list(tmp_path.glob("s.json.bad-*"))) == 1
+
+
+def test_wrong_types_and_unknown_keys_fall_back(tmp_path):
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps({
+        "unknown_top": 1,
+        "llm": {"model": 123, "temperature": 1, "mystery": True},
+        "display": {"font_size": "big", "always_on_top": True},
+        "audio": "not a dict",
+    }), encoding="utf-8")
+    s = sm.load(p)
+    assert s.llm.model == DEFAULT_LLM_MODEL  # wrong type ignored
+    assert s.llm.temperature == 1.0 and isinstance(s.llm.temperature, float)  # int -> float ok
+    assert s.display.font_size == sm.DisplaySettings().font_size
+    assert s.display.always_on_top is True
+    assert s.audio == sm.AudioSettings()
+
+
+def test_values_are_clamped_and_hotkeys_completed(tmp_path):
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps({
+        "display": {"opacity": 0.05, "font_size": 99},
+        "hotkeys": {"suggest": "Ctrl+Alt+Q", "bogus_action": "Ctrl+B"},
+    }), encoding="utf-8")
+    s = sm.load(p)
+    assert s.display.opacity == 0.3
+    assert s.display.font_size == 20
+    assert s.hotkeys == {**DEFAULT_HOTKEYS, "suggest": "Ctrl+Alt+Q"}
+
+
+def test_api_key_is_never_written_to_settings(tmp_path, memory_keyring):
+    from interview_assistant.config import secrets
+
+    secrets.set_api_key("sk-fake0000test1111beef")
+    p = tmp_path / "s.json"
+    sm.save(sm.Settings(), p)
+    text = p.read_text(encoding="utf-8")
+    assert "sk-" not in text
+    assert "api_key" not in text

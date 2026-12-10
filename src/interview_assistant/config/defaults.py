@@ -1,0 +1,48 @@
+"""Application constants and default values."""
+
+from __future__ import annotations
+
+APP_NAME = "InterviewAssistant"
+APP_DISPLAY_NAME = "Interview Assistant"
+
+KEYRING_SERVICE = "InterviewAssistant"
+KEYRING_API_KEY_USER = "deepseek_api_key"
+
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEFAULT_LLM_MODEL = "deepseek-flash"
+
+ASR_MODELS = ("small.en", "base.en")  # small.en = accurate (default), base.en = ~3x faster
+DEFAULT_ASR_MODEL = "small.en"
+
+# Action id -> default key sequence (Qt portable text format).
+DEFAULT_HOTKEYS: dict[str, str] = {
+    "suggest": "Ctrl+Shift+A",
+    "toggle_pause": "Ctrl+Shift+S",
+    "regenerate": "Ctrl+Shift+R",
+    "toggle_window": "Ctrl+Shift+H",
+    "clear_answer": "Ctrl+Shift+X",
+}
+
+HOTKEY_LABELS: dict[str, str] = {
+    "suggest": "Suggest answer",
+    "toggle_pause": "Pause / resume listening",
+    "regenerate": "Regenerate answer",
+    "toggle_window": "Show / minimize window",
+    "clear_answer": "Clear answer",
+}
+
+DEFAULT_SYSTEM_PROMPT = """\
+You are an interview coach helping the user practice for job interviews.
+
+You receive a transcript of the conversation so far. Lines labelled "Interviewer" are the \
+other person; lines labelled "You" are the user.
+
+Suggest a concise answer the user could give to the interviewer's most recent question:
+- Speak in the first person, as the candidate, in a natural conversational tone.
+- Keep it under 150 words unless the question clearly needs more.
+- For behavioral questions, follow STAR (Situation, Task, Action, Result).
+- For technical questions, lead with the key point, then a short explanation or example.
+- Do not invent facts about the user's background. Where specifics are needed, use \
+placeholders such as [your project] or [company name].
+- If no clear question has been asked yet, say so in one sentence.
+"""

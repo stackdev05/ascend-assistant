@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "interview-assistant"
+version = "0.1.0"
+description = "Lightweight local-transcription interview practice assistant for Windows 11"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "PySide6-Essentials>=6.7",  # QtCore/QtGui/QtWidgets only; avoids WebEngine/Addons bloat
+    "PyAudioWPatch>=0.2.12",
+    "faster-whisper>=1.1",
+    "soxr>=0.4",
+    "numpy>=1.26,<3",
+    "onnxruntime>=1.18",
+    "openai>=1.40",
+    "keyring>=25",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-qt>=4.4",
+    "ruff>=0.6",
+    "pyinstaller>=6.6",
+]
+
+[project.scripts]
+interview-assistant = "interview_assistant.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+interview_assistant = ["assets/*", "ui/*.qss"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
