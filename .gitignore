@@ -9,3 +9,4 @@ __pycache__/
 *.spec.bak
 models/
 *.log
+.claude/settings.local.json

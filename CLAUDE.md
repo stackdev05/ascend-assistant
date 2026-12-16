@@ -1,0 +1,154 @@
+# Interview Assistant: notes for coding agents
+
+A Windows desktop app (Python 3.12, PySide6). It captures the microphone and the call audio
+(WASAPI loopback), transcribes both locally with Faster-Whisper, and streams a suggested
+answer from DeepSeek when the user presses a hotkey. It ships as a one-folder PyInstaller exe.
+Windows only.
+
+## Commands
+
+Run these in PowerShell from the repo root. `git` may not be on PATH; it lives at
+`C:\Program Files\Git\cmd\git.exe`.
+
+| What | Command |
+|---|---|
+| Setup | README → *Development setup* (`.venv`, `pip install -e .[dev]`) |
+| Run from source | `.venv\Scripts\python -m interview_assistant` (add `--debug` for verbose logs) |
+| Lint (must be clean) | `.venv\Scripts\ruff check src tests packaging` (line length 100) |
+| Tests | `.venv\Scripts\python -m pytest -q` (about 300 tests, under a minute) |
+| Build the exe | `powershell -ExecutionPolicy Bypass -File packaging\build.ps1` (must end with `RESULT: PASS`) |
+
+- **Run from source:** use the **run-app** skill instead. It runs on a throwaway data folder
+  and can screenshot the UI without audio.
+- **Publish a version:** use the **release** skill.
+- **Integration tests:** `tests/integration` use real devices and downloaded models. They skip
+  when those are missing.
+
+## Layout (`src/interview_assistant`)
+
+- `app.py`: the composition root. It owns the settings and wires the UI to the services.
+  `selftest.py` backs `--self-test`.
+- `audio/`
+  - `capture.py`: mic + loopback via PyAudioWPatch, with a silent keep-alive stream and a
+    watchdog that reconnects.
+  - `devices.py`, `endpoints.py`: device follow-up through Core Audio polling with ctypes
+    COM.
+  - `vad.py`: the Silero VAD v6 ONNX model, which ships with faster-whisper.
+  - `dsp.py`: small DSP helpers.
+- `asr/`
+  - `service.py`: audio frames in, transcript lines out.
+  - `transcriber.py`: one worker thread and one model.
+  - `filters.py`: drops Whisper hallucinations, repeated lines and echo.
+  - `model_manager.py`: download, load and warm-up.
+- `llm/`
+  - `deepseek.py`: the OpenAI SDK pointed at DeepSeek. It handles streaming, usage, thinking
+    and error mapping.
+  - `worker.py`: runs one streaming request at a time.
+  - `context.py`: builds the messages from the transcript.
+  - `summary.py`: the summary at the top of a saved interview.
+- `core/`
+  - `transcript.py`: the in-memory transcript, the single source of truth.
+  - `hotkeys.py`: Win32 `RegisterHotKey` with no keyboard hook.
+  - `health.py`: the status model.
+  - `usage.py`: token and cost log, plus the `PRICES` table.
+  - `library.py`: the saved-interview index.
+  - `export.py`: Markdown output.
+  - `logging_setup.py`: redacts secrets.
+  - `single_instance.py`: a second launch only activates the first window.
+- `config/`
+  - `settings.py`: dataclasses ↔ JSON, with tolerant load, `_migrate` and atomic save.
+  - `defaults.py`, `paths.py`.
+  - `secrets.py`: keyring access.
+- `ui/`
+  - `main_window.py`.
+  - `settings_panel.py`: one dialog with one `Section` class per page.
+  - `theme.py` + `theme.qss`.
+  - `icons.py`: Lucide SVGs in `assets/icons`.
+  - `interview_viewer.py`, `widgets/`.
+
+Data lives in two places:
+- `%APPDATA%\InterviewAssistant\settings.json`
+- `%LOCALAPPDATA%\InterviewAssistant\`: `models\`, `logs\`, `usage.json`, `interviews.json`
+
+## Rules
+
+### Privacy (a product promise, so don't weaken it)
+
+- Audio is never written to disk.
+- The DeepSeek API key lives only in Windows Credential Manager (keyring service
+  `InterviewAssistant`, user `deepseek_api_key`, through `config/secrets.py`). It never goes in
+  settings, logs, tests, fixtures, docs or commits.
+- Logs record events and counts only. They never contain transcript, answer, prompt, summary
+  or balance text, or saved file names or paths.
+- `usage.json` and `interviews.json` hold counts, dates and paths. They hold no text.
+
+### Settings
+
+- **Adding a field:**
+  1. Give it a dataclass default.
+  2. Clamp and validate it in `Settings.from_dict`.
+  3. Add a `_migrate` step if old files need converting.
+- **Panel behaviour:** the Settings panel edits a copy. Save and Apply emit it; Cancel
+  discards it.
+- **Writing a page:** a page implements `load`, `apply` and `reset_defaults`. Set
+  `resettable = False` or `reset_hint` as needed.
+- **Page width:** pages must fit the minimum panel width.
+  `test_settings_pages_fit_the_minimum_panel_width` checks this.
+- **Prompts:** saved prompts are `llm.prompts` plus `llm.current_prompt`. `llm.system_prompt`
+  is always derived from them by `normalize_prompts`, so don't set it on its own.
+
+### Threads
+
+Audio, ASR and LLM work runs off the UI thread and reports through Qt signals. Never touch a
+widget from a worker thread.
+
+### UI
+
+- **Theme and fonts:**
+  - The dark theme comes from `theme.qss`.
+  - The UI font is fixed at Segoe UI Variable Text 10 pt (`theme.ui_font`).
+  - The font-size setting changes only the transcript and the answer (`content_font`).
+- **Icons:** Lucide SVGs (ISC license), copied into `assets/icons` in the same format.
+  `--self-test` counts them.
+- **Action bar:** 34×34 icon-only buttons, each with a tooltip.
+- **Speaker labels:** the transcript view says "You" / "Them". The LLM context and saved files
+  say "Interviewer".
+
+### DeepSeek
+
+- Thinking is off by default, and it is always sent explicitly (`extra_body` `thinking`).
+- With thinking on:
+  - send `reasoning_effort: "low"`;
+  - add 16384 to `max_tokens`;
+  - don't send `temperature`, because it has no effect while thinking.
+- Prices are in `core/usage.py` (`PRICES`). Update them when DeepSeek changes its prices.
+
+### Tests
+
+- `tests/conftest.py` points APPDATA and LOCALAPPDATA at temporary folders and swaps in an
+  in-memory keyring. Never use the real Credential Manager or the real data folders.
+- Global hotkeys in tests: use only **Ctrl+Alt+Shift+F13–F21**. The developer often has their
+  own copy of the app running, which holds the default hotkeys.
+- LLM tests use `tests/fakes.py` (`FakeSdk`) or the local server in `tests/integration`. They
+  never call the real API.
+- Monkeypatch `QMessageBox` and `QInputDialog` in tests. The `no_save_prompt` fixture answers
+  the app's "save this interview?" prompt.
+- Known noise: `Windows fatal exception: code 0x8001010d` during audio tests is a handled COM
+  exception that faulthandler prints. The tests still pass.
+
+### Processes
+
+Don't stop processes you didn't start. The developer's own copy of the app may be running.
+
+### Decisions already made (don't propose these again)
+
+- Hiding the window from screen capture: declined.
+- A startup agreement dialog: not wanted.
+- A second settings window: no. All configuration stays in the one Settings panel.
+
+## Git and versions
+
+- **Branch and remote:** `master`, pushed to GitHub (`origin`). Commit and push only when
+  asked.
+- **Version:** the number lives in two places that must match: `pyproject.toml` and
+  `src/interview_assistant/__init__.py`.
