@@ -7,6 +7,7 @@ APP_DISPLAY_NAME = "Interview Assistant"
 
 KEYRING_SERVICE = "InterviewAssistant"
 KEYRING_API_KEY_USER = "deepseek_api_key"
+KEYRING_DEEPGRAM_KEY_USER = "deepgram_api_key"
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_LLM_MODEL = "deepseek-flash"
@@ -14,6 +15,15 @@ KNOWN_LLM_MODELS = ("deepseek-flash", "deepseek-v4-pro")  # Test Connection list
 
 ASR_MODELS = ("small.en", "base.en")  # small.en = accurate (default), base.en = ~3x faster
 DEFAULT_ASR_MODEL = "small.en"
+
+# Speech-to-text engines: a fixed set (Settings → Transcription), one of them current.
+ASR_ENGINE_LOCAL = "local"  # Faster-Whisper on this PC; audio never leaves it
+ASR_ENGINE_DEEPGRAM = "deepgram"  # each sentence's audio is sent to Deepgram over HTTPS
+ASR_ENGINES = (ASR_ENGINE_LOCAL, ASR_ENGINE_DEEPGRAM)
+DEFAULT_ASR_ENGINE = ASR_ENGINE_LOCAL
+DEEPGRAM_BASE_URL = "https://api.deepgram.com"
+DEEPGRAM_MODELS = ("nova-3", "nova-2-meeting", "nova-2-phonecall")  # nova-3 = recommended
+DEFAULT_DEEPGRAM_MODEL = "nova-3"
 
 # Action id -> default key sequence (Qt portable text format).
 DEFAULT_HOTKEYS: dict[str, str] = {

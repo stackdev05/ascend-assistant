@@ -1,8 +1,8 @@
 # Interview Assistant
 
-A lightweight Windows 11 desktop app for interview practice. It transcribes your microphone ("You") and the call audio ("Interviewer") locally with Faster-Whisper. When you press a hotkey or click Suggest Answer, it streams a suggested answer from DeepSeek.
+A lightweight Windows 11 desktop app for interview practice. It transcribes your microphone ("You") and the call audio ("Interviewer"), either locally with Faster-Whisper or in the cloud with Deepgram. When you press a hotkey or click Suggest Answer, it streams a suggested answer from DeepSeek.
 
-Audio is processed on your machine and never saved. The transcript lives in memory only. If you transcribe a call, tell the other participants where local law requires it.
+Audio is never saved, and the transcript lives in memory only. With the **Local** engine (the default), audio never leaves your machine. With **Deepgram**, the audio of each sentence is sent to Deepgram over HTTPS to be transcribed. If you transcribe a call, tell the other participants where local law requires it.
 
 ## Install
 
@@ -30,7 +30,10 @@ Change them in **Settings → Hotkeys**; a combination another app already uses 
 - **⤡ Compact** (top right) switches to a small window that stays on top of other apps. It shows the answer and the last few transcript lines. Drag it by its header, resize it from the bottom-right corner, and set its opacity in **Settings → Display**. Each mode remembers its own size and position.
 - Pick the microphone and the call audio device in **Settings → Audio**. "Call audio" is the speakers or headset the call plays through.
 - Use headphones during calls. Without them the mic also hears the interviewer from your speakers; the app drops those echo lines, but headphones are more reliable.
-- If lines appear too slowly, choose `base.en` in **Settings → Transcription** (about 3× faster, a little less accurate), or shorten the end-of-sentence pause.
+- **Settings → Transcription** lists the two engines. Select one to see its settings, then click **Set as current** (or double-click it):
+  - **Local (this PC):** Faster-Whisper on your CPU. It works offline, and audio never leaves the PC. If lines appear too slowly, choose `base.en` (about 3× faster, a little less accurate), or shorten the end-of-sentence pause.
+  - **Deepgram (cloud):** usually faster and more accurate, and light on the CPU. It needs an internet connection and a [Deepgram](https://deepgram.com) API key: paste the key and click **Test Connection**. The key is stored in Windows Credential Manager. Deepgram bills per second of audio sent. The page shows the key's balance; reading it needs a key with the Owner or Admin role (a Member key can transcribe but not see the balance).
+- **Settings → Usage** charts the estimated cost per day for the last 30 days, with DeepSeek answers and Deepgram transcription stacked. It counts on this PC from list prices; your exact bills are on the DeepSeek and Deepgram dashboards.
 
 ## Troubleshooting
 

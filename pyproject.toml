@@ -17,6 +17,7 @@ dependencies = [
     "onnxruntime>=1.18",
     "openai>=1.40",
     "keyring>=25",
+    "httpx2>=2.18",  # Deepgram requests (also used by the OpenAI SDK)
 ]
 
 [project.optional-dependencies]

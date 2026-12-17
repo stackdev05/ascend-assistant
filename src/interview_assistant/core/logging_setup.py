@@ -12,11 +12,14 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-_SECRET_RE = re.compile(r"(sk-)[A-Za-z0-9_\-]{6,}|(Bearer\s+)\S+", re.IGNORECASE)
+# DeepSeek keys (sk-…), "Bearer <token>" and Deepgram's "Token <key>" header.
+# The Token rule wants a key-like run (16+ characters), so "Token usage" stays readable.
+_SECRET_RE = re.compile(
+    r"(sk-)[A-Za-z0-9_\-]{6,}|(Bearer\s+)\S+|(Token\s+)[A-Za-z0-9_\-]{16,}", re.IGNORECASE)
 
 
 def redact(text: str) -> str:
-    return _SECRET_RE.sub(lambda m: (m.group(1) or m.group(2)) + "***", text)
+    return _SECRET_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + "***", text)
 
 
 class RedactingFilter(logging.Filter):

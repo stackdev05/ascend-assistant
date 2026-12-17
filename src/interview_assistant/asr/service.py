@@ -2,7 +2,8 @@
 
     AudioCapture consumer (audio-<source> thread)
         -> per-source Endpointer (Silero VAD)  -> Utterance
-        -> Transcriber (asr-worker thread, one Whisper model)  -> Transcript
+        -> Transcriber (asr-worker thread; the current engine: the local Whisper model or
+           Deepgram in the cloud)  -> Transcript
         -> echo gate (mic lines repeating the call audio are dropped)
         -> Qt signal ``transcript`` (delivered on the GUI thread)
 
@@ -26,8 +27,11 @@ import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..audio.vad import EndpointConfig, Endpointer, SileroVad
+from ..config import secrets
+from ..config.defaults import ASR_ENGINE_DEEPGRAM
 from ..config.settings import AsrSettings
 from . import filters
+from .deepgram import DeepgramClient, DeepgramEngine, missing_key_status
 from .model_manager import ModelManager, ModelStatus
 from .transcriber import Transcriber, Transcript
 
@@ -51,18 +55,24 @@ class TranscriptionStatus:
 class TranscriptionService(QObject):
     transcript = Signal(object)  # Transcript
     status_changed = Signal()
+    cloud_usage = Signal(str, float)  # Deepgram model, seconds of audio sent (worker thread)
 
     def __init__(self, settings: AsrSettings, models_dir: Path,
                  manager: ModelManager | None = None,
                  vad_factory: Callable[[], Callable[[np.ndarray], float]] | None = None,
+                 deepgram_factory: Callable[[str, str], DeepgramClient] | None = None,
+                 get_deepgram_key: Callable[[], str | None] | None = None,
                  parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._settings = replace(settings)
         self.models = manager or ModelManager(models_dir)
         self.models.status_changed.connect(self.status_changed)
         self._vad_factory = vad_factory or SileroVad
-        self._worker = Transcriber(lambda: self.models.model, self._on_result,
-                                   settings.beam_size)
+        self._deepgram_factory = deepgram_factory or DeepgramClient
+        self._get_deepgram_key = get_deepgram_key or secrets.get_deepgram_key
+        self._cloud: DeepgramEngine | None = None
+        self._cloud_spec: tuple[str, str] | None = None  # (key, model) _cloud was built for
+        self._worker = Transcriber(self._current_model, self._on_result, settings.beam_size)
         self._echo = filters.EchoFilter(window_s=ECHO_WINDOW_S)
         self._held: list[tuple[Transcript, float]] = []  # (mic line, release deadline)
         self._held_lock = threading.Lock()
@@ -82,13 +92,51 @@ class TranscriptionService(QObject):
         self._started = True
         self._release_timer.start()
         self._worker.start()
-        self.models.load(self._settings.model, self._settings.cpu_threads)
+        self._sync_engine()
 
     def stop(self) -> None:
         self._started = False
         self._release_timer.stop()
         self._worker.stop()
         self.models.stop()
+        self._close_cloud()
+
+    @property
+    def cloud(self) -> bool:
+        return self._settings.engine == ASR_ENGINE_DEEPGRAM
+
+    def deepgram_factory(self) -> Callable[[str, str], DeepgramClient]:
+        """What builds Deepgram clients here (Settings uses it for the key test and balance)."""
+        return self._deepgram_factory
+
+    def _current_model(self):
+        """The engine the worker transcribes with (None = not ready yet)."""
+        return self._cloud if self.cloud else self.models.model
+
+    def _sync_engine(self) -> None:
+        """Prepare the current engine. The local model is loaded only when it is used; once
+        loaded it stays, so switching back from Deepgram is instant."""
+        s = self._settings
+        if self.cloud:
+            key = self._get_deepgram_key() or ""
+            spec = (key, s.deepgram_model)
+            if spec != self._cloud_spec:  # new key or model: a new client
+                self._close_cloud()
+                self._cloud_spec = spec
+                if key:
+                    self._cloud = DeepgramEngine(self._deepgram_factory(key, s.deepgram_model),
+                                                 on_change=self.status_changed.emit,
+                                                 on_usage=self.cloud_usage.emit)
+                    self._cloud.verify_async()
+            log.info("asr: engine Deepgram %s%s", s.deepgram_model, "" if key else " (no key)")
+        else:
+            self.models.load(s.model, s.cpu_threads)
+        self.status_changed.emit()
+
+    def _close_cloud(self) -> None:
+        if self._cloud is not None:
+            self._cloud.close()
+        self._cloud, self._cloud_spec = None, None
 
     def ensure_running(self) -> bool:
         """Restart the ASR worker if its thread died. Returns True if it was restarted."""
@@ -105,7 +153,7 @@ class TranscriptionService(QObject):
                 old.endpoint_silence_ms, old.max_utterance_s):
             self._bump_epoch()
         if self._started:  # before start() the new choice is simply used by start()
-            self.models.load(settings.model, settings.cpu_threads)
+            self._sync_engine()  # also picks up a new Deepgram key
 
     def set_paused(self, paused: bool) -> None:
         if paused == self._paused:
@@ -121,8 +169,15 @@ class TranscriptionService(QObject):
         self._bump_epoch()
         self._discard_pending()
 
+    def engine_status(self) -> ModelStatus:
+        if not self.cloud:
+            return self.models.status()
+        cloud = self._cloud
+        return cloud.status() if cloud is not None else missing_key_status(
+            self._settings.deepgram_model)
+
     def status(self) -> TranscriptionStatus:
-        return TranscriptionStatus(self.models.status(), self._worker.alive(),
+        return TranscriptionStatus(self.engine_status(), self._worker.alive(),
                                    self._worker.heartbeat_age(), self._worker.backlog,
                                    self._paused)
 

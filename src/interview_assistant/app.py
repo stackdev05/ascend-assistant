@@ -15,7 +15,7 @@ from .audio.capture import AudioCapture, SourceState
 from .config import paths, secrets
 from .config import settings as settings_mod
 from .config.defaults import APP_DISPLAY_NAME
-from .config.settings import Settings
+from .config.settings import Settings, engine_label
 from .core import export
 from .core.health import SOURCE_LABELS, HealthInputs, HealthMonitor
 from .core.hotkeys import HotkeyManager, describe
@@ -108,6 +108,7 @@ class App(QObject):
         self.library = library or InterviewLibrary(paths.library_file())
         self.llm.usage.connect(self._record_usage)
         self.summary_llm.usage.connect(self._record_usage)
+        self.transcription.cloud_usage.connect(self._record_deepgram_usage)
 
         # Registered in start() (not here) so building an App never grabs global keys.
         self.hotkeys = hotkeys or HotkeyManager(parent=self)
@@ -416,6 +417,9 @@ class App(QObject):
                             f"Couldn't save the interview to\n{path}\n\n{error.strerror or error}"
                             "\n\nNothing was closed or cleared.")
 
+    def _record_deepgram_usage(self, model: str, seconds: float) -> None:
+        self.usage.record_deepgram(model, seconds)
+
     def _record_usage(self, model: str, usage: dict) -> None:
         counts = self.usage.record(model, usage)
         log.info("llm: usage %d in (%d cached) + %d out tokens", counts.hit + counts.miss,
@@ -539,7 +543,7 @@ class App(QObject):
         return HealthInputs(
             paused=self.paused, has_key=self._has_key, key_rejected=self.key_rejected,
             audio=self.capture.status(), keepalive=self.capture.keepalive_active,
-            asr=self.transcription.status(), model_name=self.settings.asr.model,
+            asr=self.transcription.status(), model_name=engine_label(self.settings.asr),
             notice=notice if time.monotonic() < until else "")
 
     def _health_tick(self) -> None:

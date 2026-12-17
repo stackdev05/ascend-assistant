@@ -128,6 +128,10 @@ def evaluate(i: HealthInputs) -> HealthReport:
         status, msg = Status.ERROR, f"reconnecting {reconnecting.lower()}…"
     elif stalled:
         status, msg = Status.ERROR, f"{stalled.lower()} not delivering audio"
+    elif model.state is ModelState.FAILED and model.config_required:
+        status, msg = Status.CONFIG_REQUIRED, model.error  # e.g. Deepgram key missing/rejected
+    elif model.state is ModelState.FAILED and model.remote:
+        status, msg = Status.ERROR, f"Deepgram: {model.error}"  # clears with the next sentence
     elif model.state is ModelState.FAILED:
         status, msg = Status.ERROR, f"speech model failed ({model.error}); retrying"
     elif model.state is ModelState.DOWNLOADING:
@@ -137,6 +141,8 @@ def evaluate(i: HealthInputs) -> HealthReport:
         status, msg = Status.CONFIG_REQUIRED, "API key missing"
     elif i.key_rejected:
         status, msg = Status.ERROR, "API key rejected; check it in Settings"
+    elif model.state is not ModelState.READY and model.remote:
+        status, msg = Status.INITIALIZING, "connecting to Deepgram…"
     elif model.state is not ModelState.READY:
         state = "loading" if model.state is ModelState.IDLE else model.state.value
         status, msg = Status.INITIALIZING, f"{state} speech model…"

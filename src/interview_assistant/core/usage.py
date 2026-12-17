@@ -1,12 +1,14 @@
-"""Local DeepSeek usage log: tokens and estimated cost per day, for the 30-day chart.
+"""Local usage log: estimated cost per day of DeepSeek and Deepgram, for the 30-day chart.
 
 DeepSeek has no usage-history API (only the current balance), so the app records the
-``usage`` block that ends every streamed response. Only counts and costs are stored, never
-any text. Days are local calendar days; peak/off-peak pricing is decided in UTC.
+``usage`` block that ends every streamed response. For Deepgram it records the length of
+each utterance transcribed in the cloud. Only counts, seconds and costs are stored, never
+any text or audio. Days are local calendar days; peak/off-peak pricing is decided in UTC.
 
-Cost is an estimate from the published list prices: off-peak hours are half price, but
-Chinese public holidays (also off-peak) can't be detected, and requests stopped before the
-end report no usage.
+Costs are estimates from the published list prices. DeepSeek: off-peak hours are half
+price, but Chinese public holidays (also off-peak) can't be detected, and requests stopped
+before the end report no usage. Deepgram: pay-as-you-go price per minute of audio, billed
+per second.
 """
 
 from __future__ import annotations
@@ -34,6 +36,12 @@ PRICES = {
 }
 DEFAULT_PRICE_MODEL = "deepseek-flash"
 OFF_PEAK_FACTOR = 0.5
+
+# Deepgram pre-recorded, pay as you go, USD per minute of audio (billed per second).
+# Source: deepgram.com/pricing (checked 2026-12-17; listed as promo pricing). Nova-2 prices
+# aren't published any more, so its models are priced as nova-3 and flagged as estimated.
+DEEPGRAM_PRICES = {"nova-3": 0.0043}
+DEEPGRAM_DEFAULT_PRICE_MODEL = "nova-3"
 PEAK_HOURS_UTC = ((1, 4), (6, 10))  # [start, end) hours, Monday-Friday
 
 
@@ -56,22 +64,54 @@ def cost_usd(model: str, hit: int, miss: int, output: int, when_utc: datetime) -
     return (hit * p_hit + miss * p_miss + output * p_out) * factor / 1_000_000
 
 
+def deepgram_price_for(model: str) -> tuple[float, bool]:
+    """(USD per minute, estimated): a model without a published price is priced as nova-3."""
+    if model in DEEPGRAM_PRICES:
+        return DEEPGRAM_PRICES[model], False
+    return DEEPGRAM_PRICES[DEEPGRAM_DEFAULT_PRICE_MODEL], True
+
+
+def deepgram_cost_usd(model: str, seconds: float) -> float:
+    return max(0.0, seconds) / 60 * deepgram_price_for(model)[0]
+
+
 @dataclass
 class DayUsage:
+    # DeepSeek (the field names predate Deepgram and stay for old usage.json files)
     requests: int = 0
     hit: int = 0  # input tokens served from DeepSeek's cache
     miss: int = 0  # input tokens not cached
     output: int = 0  # completion tokens (includes reasoning)
     reasoning: int = 0
     cost: float = 0.0  # USD, estimated
+    # Deepgram
+    dg_requests: int = 0  # utterances transcribed
+    dg_seconds: float = 0.0  # audio sent
+    dg_cost: float = 0.0  # USD, estimated
 
     @property
     def tokens(self) -> int:
         return self.hit + self.miss + self.output
 
+    @property
+    def total_cost(self) -> float:
+        return self.cost + self.dg_cost
+
+    @property
+    def any_requests(self) -> bool:
+        return bool(self.requests or self.dg_requests)
+
     def add(self, other: DayUsage) -> None:
         for f in fields(self):
             setattr(self, f.name, getattr(self, f.name) + getattr(other, f.name))
+
+
+_FLOAT_FIELDS = {"cost", "dg_seconds", "dg_cost"}
+
+
+def _float(value) -> float:
+    number = float(value or 0)
+    return number if number > 0 and number != float("inf") else 0.0
 
 
 def _int(value) -> int:
@@ -110,12 +150,27 @@ class UsageLog:
         counts = usage_counts(usage)
         counts.cost = cost_usd(model, counts.hit, counts.miss, counts.output,
                                when.astimezone(UTC))
+        self._add(counts, when)
+        return counts
+
+    def record_deepgram(self, model: str, seconds: float,
+                        when: datetime | None = None) -> DayUsage:
+        """Add one utterance transcribed by Deepgram (``seconds`` of audio sent)."""
+        when = when or datetime.now().astimezone()
+        if when.tzinfo is None:
+            when = when.astimezone()
+        seconds = max(0.0, float(seconds))
+        counts = DayUsage(dg_requests=1, dg_seconds=seconds,
+                          dg_cost=deepgram_cost_usd(model, seconds))
+        self._add(counts, when)
+        return counts
+
+    def _add(self, counts: DayUsage, when: datetime) -> None:
         key = when.astimezone().date().isoformat()  # the local day
         with self._lock:
             self._days.setdefault(key, DayUsage()).add(counts)
             self._prune(when.astimezone().date())
             self._save()
-        return counts
 
     # --- queries -----------------------------------------------------------------------------
     def last_days(self, n: int = 30, today: date | None = None) -> list[tuple[date, DayUsage]]:
@@ -167,7 +222,7 @@ class UsageLog:
             day = DayUsage()
             for name in names & value.keys():
                 try:
-                    setattr(day, name, float(value[name]) if name == "cost"
+                    setattr(day, name, _float(value[name]) if name in _FLOAT_FIELDS
                             else _int(value[name]))
                 except (TypeError, ValueError):
                     pass

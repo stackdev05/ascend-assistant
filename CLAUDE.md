@@ -1,8 +1,9 @@
 # Interview Assistant: notes for coding agents
 
 A Windows desktop app (Python 3.12, PySide6). It captures the microphone and the call audio
-(WASAPI loopback), transcribes both locally with Faster-Whisper, and streams a suggested
-answer from DeepSeek when the user presses a hotkey. It ships as a one-folder PyInstaller exe.
+(WASAPI loopback) and transcribes both, either locally with Faster-Whisper (the default) or
+with Deepgram in the cloud. It streams a suggested answer from DeepSeek when the user presses
+a hotkey. It ships as a one-folder PyInstaller exe.
 Windows only.
 
 ## Commands
@@ -36,8 +37,15 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
   - `vad.py`: the Silero VAD v6 ONNX model, which ships with faster-whisper.
   - `dsp.py`: small DSP helpers.
 - `asr/`
-  - `service.py`: audio frames in, transcript lines out.
-  - `transcriber.py`: one worker thread and one model.
+  - `service.py`: audio frames in, transcript lines out. It picks the current engine
+    (`asr.engine`: `local` or `deepgram`).
+  - `transcriber.py`: one worker thread and one engine.
+  - `deepgram.py`: one HTTPS request per finished utterance (a WAV in memory, sent to
+    `POST /v1/listen`). `DeepgramEngine` has the same `transcribe()` call shape as
+    faster-whisper's model, so the transcriber, echo gate and filters work unchanged.
+    It reports the seconds sent per utterance (`cloud_usage` signal → `usage.json`), and
+    `DeepgramClient.balance()` reads the project's balance, which needs an Owner/Admin key
+    (a Member key gets 403).
   - `filters.py`: drops Whisper hallucinations, repeated lines and echo.
   - `model_manager.py`: download, load and warm-up.
 - `llm/`
@@ -50,7 +58,8 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
   - `transcript.py`: the in-memory transcript, the single source of truth.
   - `hotkeys.py`: Win32 `RegisterHotKey` with no keyboard hook.
   - `health.py`: the status model.
-  - `usage.py`: token and cost log, plus the `PRICES` table.
+  - `usage.py`: daily cost log for DeepSeek (tokens) and Deepgram (seconds of audio), plus
+    the `PRICES` and `DEEPGRAM_PRICES` tables.
   - `library.py`: the saved-interview index.
   - `export.py`: Markdown output.
   - `logging_setup.py`: redacts secrets.
@@ -75,12 +84,17 @@ Data lives in two places:
 ### Privacy (a product promise, so don't weaken it)
 
 - Audio is never written to disk.
-- The DeepSeek API key lives only in Windows Credential Manager (keyring service
-  `InterviewAssistant`, user `deepseek_api_key`, through `config/secrets.py`). It never goes in
-  settings, logs, tests, fixtures, docs or commits.
-- Logs record events and counts only. They never contain transcript, answer, prompt, summary
-  or balance text, or saved file names or paths.
-- `usage.json` and `interviews.json` hold counts, dates and paths. They hold no text.
+- Audio leaves the PC only while Deepgram is the current transcription engine. Then each
+  utterance is sent to Deepgram over HTTPS. Local stays the default, and the UI states this
+  wherever Deepgram is chosen.
+- API keys live only in Windows Credential Manager (keyring service `InterviewAssistant`,
+  through `config/secrets.py`): user `deepseek_api_key` for DeepSeek, `deepgram_api_key` for
+  Deepgram. They never go in settings, logs, tests, fixtures, docs or commits. The log
+  redaction covers `sk-…`, `Bearer …` and Deepgram's `Token …` header.
+- Logs record events, status codes and counts only. They never contain transcript, answer,
+  prompt, summary or balance text, or saved file names or paths.
+- `usage.json` and `interviews.json` hold counts, seconds, costs, dates and paths. They hold
+  no text.
 
 ### Settings
 
@@ -121,7 +135,8 @@ widget from a worker thread.
   - send `reasoning_effort: "low"`;
   - add 16384 to `max_tokens`;
   - don't send `temperature`, because it has no effect while thinking.
-- Prices are in `core/usage.py` (`PRICES`). Update them when DeepSeek changes its prices.
+- Prices are in `core/usage.py`: `PRICES` (DeepSeek) and `DEEPGRAM_PRICES` (per minute of
+  audio). Update them when either service changes its prices.
 
 ### Tests
 
@@ -129,8 +144,9 @@ widget from a worker thread.
   in-memory keyring. Never use the real Credential Manager or the real data folders.
 - Global hotkeys in tests: use only **Ctrl+Alt+Shift+F13–F21**. The developer often has their
   own copy of the app running, which holds the default hotkeys.
-- LLM tests use `tests/fakes.py` (`FakeSdk`) or the local server in `tests/integration`. They
-  never call the real API.
+- LLM tests use `tests/fakes.py` (`FakeSdk`) or the local server in `tests/integration`.
+  Deepgram tests use `httpx2.MockTransport` or a fake client (`tests/unit/test_deepgram.py`).
+  Tests never call a real API.
 - Monkeypatch `QMessageBox` and `QInputDialog` in tests. The `no_save_prompt` fixture answers
   the app's "save this interview?" prompt.
 - Known noise: `Windows fatal exception: code 0x8001010d` during audio tests is a handled COM

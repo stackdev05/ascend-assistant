@@ -46,13 +46,21 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..asr.deepgram import CONSOLE_URL as DEEPGRAM_CONSOLE_URL
+from ..asr.deepgram import DeepgramClient, DeepgramError
 from ..audio.capture import SourceState
 from ..config import paths, secrets
 from ..config.defaults import (
     APP_DISPLAY_NAME,
+    ASR_ENGINE_DEEPGRAM,
+    ASR_ENGINE_LOCAL,
+    ASR_ENGINES,
     ASR_MODELS,
+    DEEPGRAM_MODELS,
     DEEPSEEK_BASE_URL,
+    DEFAULT_ASR_ENGINE,
     DEFAULT_ASR_MODEL,
+    DEFAULT_DEEPGRAM_MODEL,
     DEFAULT_LLM_MODEL,
     DEFAULT_SYSTEM_PROMPT,
     HOTKEY_LABELS,
@@ -71,13 +79,19 @@ from ..config.settings import (
 from ..core import hotkeys as hk
 from ..core.health import Status
 from ..core.library import Entry, InterviewLibrary, LibraryError
-from ..core.usage import UsageLog
+from ..core.usage import DEEPGRAM_PRICES, UsageLog, deepgram_price_for
 from ..llm.deepseek import DeepSeekClient, LlmError
 from . import icons
 from .interview_viewer import InterviewViewer, show_in_folder
 from .theme import COLORS, STATUS_COLORS
 from .widgets.level_meter import LevelMeter
-from .widgets.usage_chart import UsageChart, format_tokens, format_usd
+from .widgets.usage_chart import (
+    SERIES,
+    UsageChart,
+    deepgram_summary,
+    deepseek_summary,
+    format_usd,
+)
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +112,41 @@ def form_grid() -> QGridLayout:
     grid.setVerticalSpacing(10)
     grid.setColumnMinimumWidth(0, 150)
     return grid
+
+
+def current_badge(tip: str) -> QWidget:
+    """The accent "✓ Current" marker shown next to the selected item's name."""
+    badge = QWidget()
+    lay = QHBoxLayout(badge)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+    check = QLabel()
+    pm = QPixmap(icons.pixmap("check", "accent", 32))
+    pm.setDevicePixelRatio(2.0)
+    check.setPixmap(pm)
+    text = QLabel("Current")
+    text.setStyleSheet(f"color: {COLORS['accent']}")
+    lay.addWidget(check)
+    lay.addWidget(text)
+    badge.setToolTip(tip)
+    return badge
+
+
+def choice_item(text: str, current: bool, tip: str) -> QListWidgetItem:
+    """A row of a "pick one, set it as current" list: the current row is checked and bold."""
+    item = QListWidgetItem(text)
+    item.setSizeHint(QSize(0, 28))
+    if current:
+        item.setIcon(icons.icon("check", "accent"))
+    else:
+        blank = QPixmap(28, 28)  # keeps every row's text aligned
+        blank.fill(Qt.GlobalColor.transparent)
+        item.setIcon(QIcon(blank))
+    font = item.font()
+    font.setBold(current)
+    item.setFont(font)
+    item.setToolTip(tip)
+    return item
 
 
 class Section(QWidget):
@@ -432,19 +481,7 @@ class PromptSection(Section):
                                     "prompt in the list does the same)")
         self.current_btn.setMinimumHeight(30)
         self.current_btn.clicked.connect(self.set_selected_current)
-        self.current_badge = QWidget()
-        badge = QHBoxLayout(self.current_badge)
-        badge.setContentsMargins(0, 0, 0, 0)
-        badge.setSpacing(4)
-        check = QLabel()
-        pm = QPixmap(icons.pixmap("check", "accent", 32))
-        pm.setDevicePixelRatio(2.0)
-        check.setPixmap(pm)
-        badge_text = QLabel("Current")
-        badge_text.setStyleSheet(f"color: {COLORS['accent']}")
-        badge.addWidget(check)
-        badge.addWidget(badge_text)
-        self.current_badge.setToolTip("This prompt is sent with every request")
+        self.current_badge = current_badge("This prompt is sent with every request")
         top.addWidget(self.name_lbl, 1)
         top.addWidget(self.current_badge)
         top.addWidget(self.current_btn)
@@ -517,19 +554,12 @@ class PromptSection(Section):
     def _refresh(self, select: int) -> None:
         self.list.blockSignals(True)
         self.list.clear()
-        blank = QPixmap(28, 28)
-        blank.fill(Qt.GlobalColor.transparent)
         for p in self._prompts:
-            item = QListWidgetItem(p["name"])
-            item.setSizeHint(QSize(0, 28))
             is_current = p["name"] == self._current
-            item.setIcon(icons.icon("check", "accent") if is_current else QIcon(blank))
-            font = item.font()
-            font.setBold(is_current)
-            item.setFont(font)
-            item.setToolTip(p["name"] + ("\nCurrent: sent with every request" if is_current
-                                         else "\nDouble-click to make it current"))
-            self.list.addItem(item)
+            self.list.addItem(choice_item(
+                p["name"], is_current,
+                p["name"] + ("\nCurrent: sent with every request" if is_current
+                             else "\nDouble-click to make it current")))
         self.list.blockSignals(False)
         self.list.setCurrentRow(min(max(0, select), len(self._prompts) - 1))
         self._show_selected(self.list.currentRow())
@@ -871,77 +901,451 @@ MODEL_LABELS = {
 
 
 class TranscriptionSection(Section):
+    """A fixed list of speech-to-text engines (Local, Deepgram); one is current.
+
+    Like Prompts, but the list never changes: select an engine to see its settings, and
+    "Set as current" (or double-click) chooses the one that transcribes. Changes apply on
+    Save/Apply like every page; the Deepgram key goes to Credential Manager then.
+    """
+
     title = "Transcription"
     icon = "captions"
+    reset_hint = "Restore the defaults of this page (the Local engine; the Deepgram key is kept)"
+    LIST_WIDTH = 170
+    ENGINES = {
+        ASR_ENGINE_LOCAL: (
+            "Local (this PC)",
+            "Faster-Whisper runs on this PC: audio never leaves it, and it works offline. It "
+            "uses the CPU; the model downloads once, on first use."),
+        ASR_ENGINE_DEEPGRAM: (
+            "Deepgram (cloud)",
+            "Deepgram transcribes in the cloud: usually faster and more accurate than the "
+            "local model, and light on the CPU. Needs an internet connection and a Deepgram "
+            "API key."),
+    }
+    _tested = Signal(object)  # (ok, message) from the test thread
+    _balance_ready = Signal(object)  # (key, DeepgramBalance | None, error message | None)
 
-    def __init__(self, transcription=None) -> None:
+    def __init__(self, transcription=None, deepgram_factory=None) -> None:
         super().__init__()
         self._service = transcription
+        self._factory = deepgram_factory or (
+            transcription.deepgram_factory() if transcription is not None else DeepgramClient)
+        self._engines = list(ASR_ENGINES)
+        self._current = DEFAULT_ASR_ENGINE
+        self._original_key = ""
+        self._balance_key: str | None = None  # the key whose balance is shown (None: not yet)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        grid = form_grid()
+        lay.setSpacing(10)
+        hint = QLabel("Choose how speech becomes text. The current engine transcribes both "
+                      "your microphone and the call audio.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
 
-        self.model_combo = QComboBox()
-        for name in ASR_MODELS:
-            self.model_combo.addItem(MODEL_LABELS.get(name, name), name)
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        self.engine_list = QListWidget()
+        self.engine_list.setObjectName("promptList")
+        self.engine_list.setFixedWidth(self.LIST_WIDTH)
+        self.engine_list.setIconSize(QSize(14, 14))
+        self.engine_list.currentRowChanged.connect(self._show_selected)
+        self.engine_list.itemDoubleClicked.connect(self._on_double_click)
+        body.addWidget(self.engine_list)
+
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.name_lbl = QLabel()
+        self.name_lbl.setObjectName("panelTitle")
+        self.name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.current_badge = current_badge("This engine transcribes the audio")
+        self.current_btn = QPushButton(icons.icon("check"), "Set as current")
+        self.current_btn.setToolTip("Transcribe with this engine (double-clicking it in the "
+                                    "list does the same)")
+        self.current_btn.setMinimumHeight(30)
+        self.current_btn.clicked.connect(self.set_selected_current)
+        top.addWidget(self.name_lbl, 1)
+        top.addWidget(self.current_badge)
+        top.addWidget(self.current_btn)
+        right.addLayout(top)
+        self.desc = QLabel()
+        self.desc.setObjectName("muted")
+        self.desc.setWordWrap(True)
+        right.addWidget(self.desc)
+        self.engine_pages = QStackedWidget()
+        self.engine_pages.addWidget(self._local_page())
+        self.engine_pages.addWidget(self._deepgram_page())
+        right.addWidget(self.engine_pages)
+        right.addStretch(1)
+        body.addLayout(right, 1)
+        lay.addLayout(body)
+
+        grid = form_grid()
         self.pause_ms = QSpinBox()
         self.pause_ms.setRange(300, 1500)
         self.pause_ms.setSingleStep(50)
         self.pause_ms.setSuffix(" ms")
         self.pause_ms.setToolTip("How long a speaker must pause before the line is "
                                  "transcribed. Shorter = faster lines, but sentences may split.")
-        self.threads = QSpinBox()
-        self.threads.setRange(1, max(1, min(16, os.cpu_count() or 4)))
-        self.threads.setToolTip("CPU threads for speech recognition. 4 is plenty; more barely "
-                                "helps.")
-        for row, (label, widget) in enumerate((("Speech model", self.model_combo),
-                                               ("End-of-sentence pause", self.pause_ms),
-                                               ("CPU threads", self.threads))):
-            grid.addWidget(QLabel(label), row, 0)
-            grid.addWidget(widget, row, 1)
+        grid.addWidget(QLabel("End-of-sentence pause"), 0, 0)
+        grid.addWidget(self.pause_ms, 0, 1, Qt.AlignmentFlag.AlignLeft)
         self.ask_save = QCheckBox("Ask to save the transcript (with an AI summary) when "
                                   "closing or clearing it")
         self.ask_save.setToolTip("Saved as a Markdown file in a folder you choose. Off: the "
                                  "transcript is never written to disk.")
-        grid.addWidget(self.ask_save, 3, 0, 1, 2)
+        grid.addWidget(self.ask_save, 1, 0, 1, 2)
         lay.addLayout(grid)
 
         self.state = QLabel()
         self.state.setObjectName("muted")
         self.state.setWordWrap(True)
         lay.addWidget(self.state)
+        self._tested.connect(self._show_test_result)
+        self._balance_ready.connect(self._show_balance)
         if transcription is not None:
             transcription.status_changed.connect(self._show_status)
             self._show_status()
 
+    @staticmethod
+    def _engine_grid() -> QGridLayout:
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 4, 0, 0)
+        grid.setColumnStretch(1, 1)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        return grid
+
+    def _local_page(self) -> QWidget:
+        page = QWidget()
+        grid = self._engine_grid()
+        page.setLayout(grid)
+        self.model_combo = QComboBox()
+        self.model_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model_combo.setMinimumContentsLength(14)  # long labels never widen the page
+        self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                       QSizePolicy.Policy.Fixed)
+        for name in ASR_MODELS:
+            self.model_combo.addItem(MODEL_LABELS.get(name, name), name)
+            self.model_combo.setItemData(self.model_combo.count() - 1,
+                                         MODEL_LABELS.get(name, name),
+                                         Qt.ItemDataRole.ToolTipRole)
+        self.threads = QSpinBox()
+        self.threads.setRange(1, max(1, min(16, os.cpu_count() or 4)))
+        self.threads.setToolTip("CPU threads for speech recognition. 4 is plenty; more barely "
+                                "helps.")
+        grid.addWidget(QLabel("Model"), 0, 0)
+        grid.addWidget(self.model_combo, 0, 1)
+        grid.addWidget(QLabel("CPU threads"), 1, 0)
+        grid.addWidget(self.threads, 1, 1)
+        grid.setRowStretch(2, 1)  # rows stay at the top when the Deepgram page is taller
+        return page
+
+    def _deepgram_page(self) -> QWidget:
+        page = QWidget()
+        grid = self._engine_grid()
+        page.setLayout(grid)
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_edit.setPlaceholderText("Deepgram API key")
+        self.key_edit.textChanged.connect(self._validate)
+        self.show_key = QPushButton()
+        self.show_key.setCheckable(True)
+        self.show_key.setObjectName("iconToggle")
+        self.show_key.setIcon(icons.icon("eye", "muted"))
+        self.show_key.setToolTip("Show the key")
+        self.show_key.toggled.connect(self._toggle_key_visible)
+        key_row = QHBoxLayout()
+        key_row.addWidget(self.key_edit, 1)
+        key_row.addWidget(self.show_key)
+        self.dg_model = QComboBox()
+        for name in DEEPGRAM_MODELS:
+            label = f"{name} (recommended)" if name == DEFAULT_DEEPGRAM_MODEL else name
+            self.dg_model.addItem(label, name)
+        self.test_btn = QPushButton("Test Connection")
+        self.test_btn.clicked.connect(self._test)
+        self.test_result = QLabel()
+        self.test_result.setWordWrap(True)
+        test_row = QHBoxLayout()
+        test_row.addWidget(self.test_btn)
+        test_row.addWidget(self.test_result, 1)
+        self.dg_balance_lbl = QLabel("—")
+        self.dg_balance_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.dg_balance_lbl.setOpenExternalLinks(True)
+        self.dg_balance_lbl.setWordWrap(True)
+        self.dg_balance_btn = QPushButton()
+        self.dg_balance_btn.setIcon(icons.icon("refresh-cw", "muted"))
+        self.dg_balance_btn.setToolTip("Check the balance again")
+        self.dg_balance_btn.clicked.connect(lambda: self.refresh_balance())
+        balance_row = QHBoxLayout()
+        balance_row.addWidget(self.dg_balance_lbl, 1)
+        balance_row.addWidget(self.dg_balance_btn)
+        self.key_problem = QLabel()
+        self.key_problem.setStyleSheet(f"color: {STATUS_COLORS[Status.ERROR]}")
+        self.key_problem.setWordWrap(True)
+        self.key_problem.hide()
+        self.privacy_note = note = QLabel(
+            "While Deepgram is current, the audio of each sentence (yours and the call's) is "
+            "sent to Deepgram over HTTPS to be transcribed; nothing is saved on this PC. "
+            "Deepgram bills per second of audio sent. The key is stored in Windows Credential "
+            "Manager.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        grid.addWidget(QLabel("API key"), 0, 0)
+        grid.addLayout(key_row, 0, 1)
+        grid.addWidget(self.key_problem, 1, 1)
+        grid.addWidget(QLabel("Model"), 2, 0)
+        grid.addWidget(self.dg_model, 2, 1)
+        grid.addWidget(QLabel("Balance"), 3, 0)
+        grid.addLayout(balance_row, 3, 1)
+        grid.addLayout(test_row, 4, 0, 1, 2)
+        grid.addWidget(note, 5, 0, 1, 2)
+        grid.setRowStretch(6, 1)
+        return page
+
+    # --- Section API ---------------------------------------------------------------------------
     def load(self, settings: Settings) -> None:
         a = settings.asr
+        self._current = a.engine if a.engine in self._engines else DEFAULT_ASR_ENGINE
         self.model_combo.setCurrentIndex(max(0, self.model_combo.findData(a.model)))
-        self.pause_ms.setValue(a.endpoint_silence_ms)
         self.threads.setValue(a.cpu_threads)
+        self.dg_model.setCurrentIndex(max(0, self.dg_model.findData(a.deepgram_model)))
+        self._original_key = secrets.get_deepgram_key() or ""
+        self.key_edit.setText(self._original_key)
+        self.pause_ms.setValue(a.endpoint_silence_ms)
         self.ask_save.setChecked(settings.saving.ask_on_close)
+        self._balance_key = None  # checked again when the Deepgram page is next shown
+        self._refresh(self._engines.index(self._current))
 
     def apply(self, settings: Settings) -> None:
-        settings.asr.model = self.model_combo.currentData() or DEFAULT_ASR_MODEL
-        settings.asr.endpoint_silence_ms = self.pause_ms.value()
-        settings.asr.cpu_threads = self.threads.value()
+        a = settings.asr
+        a.engine = self._current
+        a.model = self.model_combo.currentData() or DEFAULT_ASR_MODEL
+        a.cpu_threads = self.threads.value()
+        a.deepgram_model = self.dg_model.currentData() or DEFAULT_DEEPGRAM_MODEL
+        a.endpoint_silence_ms = self.pause_ms.value()
         settings.saving.ask_on_close = self.ask_save.isChecked()
+        key = self.key_edit.text().strip()
+        if key != self._original_key:
+            secrets.set_deepgram_key(key)  # empty = remove
+            self._original_key = key
 
-    def reset_defaults(self) -> None:
+    def reset_defaults(self) -> None:  # the Deepgram key is deliberately kept
+        key = self.key_edit.text()
         self.load(Settings())
+        self.key_edit.setText(key)
 
+    # --- the engine list ---------------------------------------------------------------------
+    @property
+    def current_engine(self) -> str:
+        return self._current
+
+    def selected_engine(self) -> str | None:
+        row = self.engine_list.currentRow()
+        return self._engines[row] if 0 <= row < len(self._engines) else None
+
+    def _refresh(self, select: int) -> None:
+        self.engine_list.blockSignals(True)
+        self.engine_list.clear()
+        for engine in self._engines:
+            name = self.ENGINES[engine][0]
+            current = engine == self._current
+            self.engine_list.addItem(choice_item(
+                name, current, name + ("\nCurrent: transcribes the audio" if current
+                                       else "\nDouble-click to make it current")))
+        self.engine_list.blockSignals(False)
+        self.engine_list.setCurrentRow(select)
+        self._show_selected(select)
+        self._validate()
+
+    def _show_selected(self, row: int) -> None:
+        if not 0 <= row < len(self._engines):
+            return
+        engine = self._engines[row]
+        name, desc = self.ENGINES[engine]
+        self.name_lbl.setText(name)
+        self.desc.setText(desc)
+        self.engine_pages.setCurrentIndex(row)
+        current = engine == self._current
+        self.current_badge.setVisible(current)
+        self.current_btn.setVisible(not current)
+        if engine == ASR_ENGINE_DEEPGRAM and self._balance_key is None:
+            self.refresh_balance()  # only once Deepgram is looked at: no call for Local users
+
+    def _on_double_click(self, item: QListWidgetItem) -> None:
+        self.engine_list.setCurrentItem(item)
+        self.set_selected_current()
+
+    def set_selected_current(self) -> None:
+        engine = self.selected_engine()
+        if engine is not None:
+            self._current = engine
+            self._refresh(self._engines.index(engine))
+
+    def _validate(self) -> None:
+        """Deepgram as the current engine needs a key."""
+        missing = self._current == ASR_ENGINE_DEEPGRAM and not self.key_edit.text().strip()
+        self.key_problem.setText("Add your Deepgram API key, or make Local current."
+                                 if missing else "")
+        self.key_problem.setVisible(missing)
+        self.problems_changed.emit(missing)
+
+    def has_problems(self) -> bool:
+        return bool(self.key_problem.text())
+
+    # --- Deepgram key ------------------------------------------------------------------------
+    def _toggle_key_visible(self, on: bool) -> None:
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Normal if on
+                                  else QLineEdit.EchoMode.Password)
+        self.show_key.setIcon(icons.icon("eye-off" if on else "eye", "muted"))
+        self.show_key.setToolTip("Hide the key" if on else "Show the key")
+
+    def _test(self) -> None:
+        key = self.key_edit.text().strip()
+        if not key:
+            self._show_test_result((False, "Enter a Deepgram API key first."))
+            return
+        self.test_btn.setEnabled(False)
+        self.test_result.setStyleSheet(f"color: {COLORS['muted']}")
+        self.test_result.setText("Testing…")
+        factory, model = self._factory, self.dg_model.currentData() or DEFAULT_DEEPGRAM_MODEL
+
+        self._balance_key = key
+        self._show_balance_checking()
+
+        def run() -> None:
+            client = None
+            balance = None
+            try:
+                client = factory(key, model)
+                client.check()
+                outcome = (True, "✓ Connected: the key is accepted")
+                balance = self._read_balance(client, key)
+            except DeepgramError as e:
+                outcome = (False, e.message)
+                balance = (key, None, e.message)
+            except Exception as e:  # noqa: BLE001
+                outcome = (False, f"Test failed: {type(e).__name__}")
+                balance = (key, None, outcome[1])
+            finally:
+                if client is not None:
+                    client.close()
+            log.info("deepgram: key test %s", "ok" if outcome[0] else "failed")
+            try:
+                self._tested.emit(outcome)
+                self._balance_ready.emit(balance)
+            except RuntimeError:  # panel closed meanwhile
+                pass
+
+        threading.Thread(target=run, name="deepgram-test", daemon=True).start()
+
+    # --- Deepgram balance ----------------------------------------------------------------------
+    @staticmethod
+    def _read_balance(client, key: str):
+        try:
+            outcome = (key, client.balance(), None)
+        except DeepgramError as e:
+            outcome = (key, None, e.message)
+        except Exception as e:  # noqa: BLE001
+            outcome = (key, None, f"Balance check failed: {type(e).__name__}")
+        log.info("deepgram: balance check %s", "ok" if outcome[1] is not None else "failed")
+        return outcome
+
+    def refresh_balance(self) -> None:
+        """Check the stored key's balance in the background (Test Connection checks the typed
+        key's)."""
+        key = self._original_key.strip()
+        self._balance_key = key
+        if not key:
+            self._show_balance(("", None, "Add a Deepgram API key to see the balance."))
+            return
+        self._show_balance_checking()
+        factory, model = self._factory, self.dg_model.currentData() or DEFAULT_DEEPGRAM_MODEL
+
+        def run() -> None:
+            client = None
+            try:
+                client = factory(key, model)
+                outcome = self._read_balance(client, key)
+            except Exception as e:  # noqa: BLE001
+                outcome = (key, None, f"Balance check failed: {type(e).__name__}")
+            finally:
+                if client is not None:
+                    client.close()
+            try:
+                self._balance_ready.emit(outcome)
+            except RuntimeError:  # panel closed meanwhile
+                pass
+
+        threading.Thread(target=run, name="deepgram-balance", daemon=True).start()
+
+    def _show_balance_checking(self) -> None:
+        self.dg_balance_btn.setEnabled(False)
+        self.dg_balance_lbl.setStyleSheet(f"color: {COLORS['muted']}")
+        self.dg_balance_lbl.setText("checking…")
+        self.dg_balance_lbl.setToolTip("")
+
+    def _show_balance(self, outcome) -> None:
+        key, bal, error = outcome
+        if key != self._balance_key:
+            return  # an older check finished after a newer one started
+        self.dg_balance_btn.setEnabled(True)
+        lbl = self.dg_balance_lbl
+        if bal is None:
+            lbl.setStyleSheet(f"color: {COLORS['muted']}")
+            lbl.setText(escape(error or "Could not check the balance (no connection?)"))
+            lbl.setToolTip("")
+            return
+        where = f" “{bal.project}”" if bal.project else ""
+        if bal.count == 0:
+            lbl.setStyleSheet(f"color: {COLORS['muted']}")
+            lbl.setText("No prepaid balance on this project")
+            lbl.setToolTip(f"Deepgram project{where} has no balance; billing may be by invoice.")
+        elif bal.empty:
+            lbl.setStyleSheet(f"color: {STATUS_COLORS[Status.ERROR]}")
+            lbl.setText(f"{escape(bal.text)}, empty · "
+                        f"<a href='{DEEPGRAM_CONSOLE_URL}' style='color:{COLORS['accent']}'>"
+                        "Add credit</a>")
+            lbl.setToolTip("Deepgram transcription fails until you add credit.")
+        else:
+            text = escape(bal.text)
+            model = self.dg_model.currentData() or DEFAULT_DEEPGRAM_MODEL
+            if bal.is_usd:
+                hours = bal.amount / deepgram_price_for(model)[0] / 60
+                text += (f" <span style='color:{COLORS['muted']}'>(about "
+                         f"{hours:,.0f} h of audio)</span>" if hours >= 10 else
+                         f" <span style='color:{COLORS['muted']}'>(about {hours:.1f} h of "
+                         "audio)</span>")
+            lbl.setStyleSheet(f"color: {COLORS['text']}")
+            lbl.setText(text)
+            lbl.setToolTip(f"Credit left in the Deepgram project{where}, at its pay-as-you-go "
+                           "price per minute")
+
+    def _show_test_result(self, outcome) -> None:
+        ok, msg = outcome
+        self.test_btn.setEnabled(True)
+        color = STATUS_COLORS[Status.LISTENING] if ok else STATUS_COLORS[Status.ERROR]
+        self.test_result.setStyleSheet(f"color: {color}")
+        self.test_result.setText(msg if ok else f"✗ {msg}")
+
+    # --- status of the engine in use ------------------------------------------------------
     def _show_status(self) -> None:
         m = self._service.status().model
-        text = f"Current: {m.name or '—'} — {m.state.value}"
+        text = f"In use now: {m.name or '—'}, {m.state.value}"
         if m.progress is not None:
             text += f" {m.progress:.0%}"
         if m.error:
             text += f" ({m.error})"
-        self.state.setText(text + ". Models download once and stay on this PC.")
+        if not m.remote:
+            text += ". Local models download once and stay on this PC"
+        self.state.setText(text + ".")
 
 
 class UsageSection(Section):
-    """Read-only: estimated DeepSeek cost per day for the last 30 days."""
+    """Read-only: estimated DeepSeek and Deepgram cost per day for the last 30 days."""
 
     title = "Usage"
     icon = "chart-column"
@@ -961,9 +1365,22 @@ class UsageSection(Section):
         totals.addWidget(self.totals_lbl, 1)
         totals.addWidget(self.today_lbl)
         lay.addLayout(totals)
+        self.split_lbl = QLabel()
+        self.split_lbl.setObjectName("muted")
+        self.split_lbl.setWordWrap(True)
+        lay.addWidget(self.split_lbl)
         caption = QLabel(f"Estimated cost per day, last {self.DAYS} days (USD)")
         caption.setObjectName("panelTitle")
-        lay.addWidget(caption)
+        caption_row = QHBoxLayout()
+        caption_row.setSpacing(14)
+        caption_row.addWidget(caption, 1)
+        self.legend = []
+        for name, color, _hover in SERIES:  # swatch in the series color, name in text color
+            item = QLabel(f"<span style='color:{color}'>■</span>&nbsp;{name}")
+            item.setTextFormat(Qt.TextFormat.RichText)
+            self.legend.append(item)
+            caption_row.addWidget(item)
+        lay.addLayout(caption_row)
         self.chart = UsageChart()
         lay.addWidget(self.chart)
         self.note = QLabel()
@@ -979,18 +1396,18 @@ class UsageSection(Section):
         days = usage.last_days(self.DAYS, today)
         total, today_usage = usage.totals(self.DAYS, today)
         self.chart.set_days(days)
-        plural = "" if total.requests == 1 else "s"
         self.totals_lbl.setText(
-            f"<b>{format_usd(total.cost)}</b> in the last {self.DAYS} days · "
-            f"{total.requests} request{plural} · {format_tokens(total.tokens)}")
-        self.today_lbl.setText(f"Today {format_usd(today_usage.cost)}")
+            f"<b>{format_usd(total.total_cost)}</b> in the last {self.DAYS} days")
+        self.split_lbl.setText(f"{deepseek_summary(total)}   ·   {deepgram_summary(total)}")
+        self.today_lbl.setText(f"Today {format_usd(today_usage.total_cost)}")
         first = usage.first_day()
         since = f"{first.day} {first:%b %Y}" if first else "today"
         self.note.setText(
-            "Estimated from DeepSeek's list prices (off-peak discount included; Chinese "
-            f"holidays are not detected). Counted on this PC since {since}. Requests stopped "
-            "before the end report no usage, so they aren't counted. Your exact bill is on "
-            "platform.deepseek.com.")
+            f"Estimates, counted on this PC since {since}. DeepSeek: list prices with the "
+            "off-peak discount (Chinese holidays are not detected); answers stopped before "
+            "the end report no usage. Deepgram: pay-as-you-go price per minute of audio sent "
+            f"({format_usd(DEEPGRAM_PRICES['nova-3'])}/min for nova-3, also used for nova-2). "
+            "Your exact bills are on platform.deepseek.com and console.deepgram.com.")
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt override
         self.refresh()  # new requests may have finished since the panel opened
@@ -1194,8 +1611,10 @@ class AboutSection(Section):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(QLabel(f"{APP_DISPLAY_NAME} {__version__}"))
-        note = QLabel("Audio is transcribed locally and never saved. Only the transcript text "
-                      "is sent to DeepSeek, and only when you ask for a suggestion.")
+        note = QLabel("Audio is never saved. With the Local engine it is transcribed on this "
+                      "PC; with Deepgram, each sentence's audio is sent to Deepgram to be "
+                      "transcribed. Only transcript text is sent to DeepSeek, and only when "
+                      "you ask for a suggestion.")
         note.setObjectName("muted")
         note.setWordWrap(True)
         lay.addWidget(note)

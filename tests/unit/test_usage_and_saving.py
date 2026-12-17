@@ -16,6 +16,8 @@ from interview_assistant.core.usage import (
     DayUsage,
     UsageLog,
     cost_usd,
+    deepgram_cost_usd,
+    deepgram_price_for,
     is_peak,
     price_for,
     usage_counts,
@@ -25,8 +27,10 @@ from interview_assistant.llm.summary import SUMMARY_PROMPT, summary_messages, su
 from interview_assistant.llm.worker import LlmWorker
 from interview_assistant.ui.settings_panel import SettingsPanel, UsageSection
 from interview_assistant.ui.widgets.usage_chart import (
+    SEGMENT_GAP,
     UsageChart,
     day_tooltip,
+    format_minutes,
     format_usd,
     nice_ticks,
 )
@@ -123,6 +127,37 @@ def test_corrupt_usage_log_is_set_aside(tmp_path):
     assert days[date(2026, 12, 1)].cost == 0.5 and days[date(2026, 12, 1)].requests == 0
 
 
+def test_deepgram_usage_is_priced_per_second_and_kept_apart(tmp_path):
+    assert deepgram_price_for("nova-3") == (0.0043, False)
+    assert deepgram_price_for("nova-2-meeting") == (0.0043, True)  # no published price
+    assert deepgram_cost_usd("nova-3", 90) == pytest.approx(1.5 * 0.0043)
+    path = tmp_path / "usage.json"
+    log = UsageLog(path)
+    now = datetime(2026, 12, 10, 9, 0).astimezone()
+    log.record("deepseek-flash", USAGE, now)
+    log.record_deepgram("nova-3", 4.5, now)
+    log.record_deepgram("nova-3", 1.5, now)
+    total, today = UsageLog(path).totals(30, date(2026, 12, 10))  # reloaded from disk
+    assert (today.requests, today.dg_requests, today.dg_seconds) == (1, 2, 6.0)
+    assert today.dg_cost == pytest.approx(0.1 * 0.0043)
+    assert today.total_cost == pytest.approx(today.cost + today.dg_cost)
+    assert total.any_requests and not DayUsage().any_requests
+    raw = json.loads(path.read_text(encoding="utf-8"))["days"]["2026-12-10"]
+    assert raw["dg_seconds"] == 6.0  # numbers only
+
+
+def test_old_usage_files_load_without_deepgram_fields(tmp_path):
+    path = tmp_path / "usage.json"
+    path.write_text(json.dumps({"version": 1, "days": {"2026-12-01": {
+        "requests": 2, "hit": 1, "miss": 2, "output": 3, "reasoning": 0, "cost": 0.25},
+        "2026-12-02": {"dg_requests": 1, "dg_seconds": "x", "dg_cost": -1}}}), encoding="utf-8")
+    days = dict(UsageLog(path).last_days(30, date(2026, 12, 10)))
+    old = days[date(2026, 12, 1)]
+    assert (old.requests, old.cost, old.dg_requests, old.dg_cost) == (2, 0.25, 0, 0.0)
+    odd = days[date(2026, 12, 2)]
+    assert (odd.dg_requests, odd.dg_seconds, odd.dg_cost) == (1, 0.0, 0.0)
+
+
 # --- client and worker report usage ------------------------------------------------------------
 def test_stream_reports_usage_once_and_asks_for_it():
     sdk = FakeSdk([[chunk("Hi"), usage_chunk(prompt=50, hit=10, completion=5)]])
@@ -198,12 +233,40 @@ def test_chart_draws_30_bars_scaled_to_the_top_tick(qtbot):
     chart.grab()  # paints without error
 
 
+def test_chart_stacks_deepgram_on_deepseek_with_a_gap(qtbot):
+    chart = UsageChart()
+    qtbot.addWidget(chart)
+    chart.resize(560, 240)
+    days = days_with({0: 0.01, 1: 0.004})
+    days[-1] = (days[-1][0], DayUsage(requests=1, cost=0.01, dg_requests=5, dg_seconds=60,
+                                      dg_cost=0.005))
+    days[-3] = (days[-3][0], DayUsage(dg_requests=1, dg_seconds=30, dg_cost=0.002))
+    chart.set_days(days)
+    plot = chart.plot_rect()
+    top = chart.ticks()[-1]
+    assert top >= 0.015  # scaled to the stacked total
+    (low, high), (low2, high2), (low3, high3) = chart.segment_rects()[-1:-4:-1]
+    assert low.bottom() == pytest.approx(plot.bottom())
+    assert low.height() == pytest.approx(plot.height() * 0.01 / top)
+    assert high.bottom() == pytest.approx(low.top() - SEGMENT_GAP)
+    assert high.top() == pytest.approx(chart.bar_rects()[-1].top())
+    assert high2.height() == 0 and low2.height() > 0  # DeepSeek only
+    assert low3.height() == 0 and high3.bottom() == pytest.approx(plot.bottom())  # Deepgram only
+    chart.grab()
+
+
 def test_chart_tooltip_and_empty_state(qtbot):
     d = date(2026, 12, 9)
     assert day_tooltip(d, DayUsage(requests=14, hit=30_000, miss=5_000, output=3_000,
                                    cost=0.0123)) == \
-        "Wed 9 Dec: $0.0123 · 14 requests · 38k tokens"
+        "Wed 9 Dec: $0.0123\nDeepSeek $0.0123 · 14 answers · 38k tokens"
+    assert day_tooltip(d, DayUsage(requests=1, cost=0.01, dg_requests=12, dg_seconds=150,
+                                   dg_cost=0.0108)).splitlines() == [
+        "Wed 9 Dec: $0.0208", "DeepSeek $0.01 · 1 answer · 0 tokens",
+        "Deepgram $0.0108 · 2.5 min of audio · 12 sentences"]
     assert day_tooltip(d, DayUsage()) == "Wed 9 Dec: no requests"
+    assert [format_minutes(x) for x in (45, 150, 2520, 8280)] == \
+        ["45 s", "2.5 min", "42 min", "2.3 h"]
     chart = UsageChart()
     qtbot.addWidget(chart)
     chart.set_days(days_with({}))
@@ -220,9 +283,13 @@ def test_usage_page_shows_totals_and_note(qtbot, tmp_path):
     panel.show_section("Usage")
     page = panel.current_section
     assert isinstance(page, UsageSection)
-    assert "2 requests" in page.totals_lbl.text() and "last 30 days" in page.totals_lbl.text()
+    assert "last 30 days" in page.totals_lbl.text()
+    assert "DeepSeek" in page.split_lbl.text() and "2 answers" in page.split_lbl.text()
+    assert "Deepgram $0 · 0 s of audio" in page.split_lbl.text()
+    assert [x.text().split(";")[-1] for x in page.legend] == ["DeepSeek", "Deepgram"]
+    assert "Deepgram" in page.note.text()
     assert page.today_lbl.text().startswith("Today $")
-    assert "Counted on this PC since" in page.note.text()
+    assert "counted on this PC since" in page.note.text()
     assert page.chart.has_data
     assert not panel.reset_btn.isEnabled()  # nothing to reset on this page
     panel.show_section("Display")
@@ -231,7 +298,7 @@ def test_usage_page_shows_totals_and_note(qtbot, tmp_path):
     panel.show()
     panel.show_section("Usage")
     qtbot.wait(20)
-    assert "3 requests" in page.totals_lbl.text()  # refreshed when shown
+    assert "3 answers" in page.split_lbl.text()  # refreshed when shown
 
 
 # --- export + summary prompt ---------------------------------------------------------------------

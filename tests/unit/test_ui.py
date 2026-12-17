@@ -329,7 +329,7 @@ def test_transcription_section_switches_model(qtbot, qapp, tmp_path):
         panel.saved.connect(app._on_settings_saved)
         sec = next(s for s in panel.sections if isinstance(s, TranscriptionSection))
         assert sec.model_combo.currentData() == "small.en"
-        assert "small.en — ready" in sec.state.text()
+        assert "In use now: small.en, ready" in sec.state.text()
         sec.model_combo.setCurrentIndex(sec.model_combo.findData("base.en"))
         sec.pause_ms.setValue(800)
         panel._save()

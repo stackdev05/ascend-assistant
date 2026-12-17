@@ -20,9 +20,14 @@ from pathlib import Path
 
 from . import paths
 from .defaults import (
+    ASR_ENGINE_DEEPGRAM,
+    ASR_ENGINES,
     ASR_MODELS,
+    DEEPGRAM_MODELS,
     DEEPSEEK_BASE_URL,
+    DEFAULT_ASR_ENGINE,
     DEFAULT_ASR_MODEL,
+    DEFAULT_DEEPGRAM_MODEL,
     DEFAULT_HOTKEYS,
     DEFAULT_LLM_MODEL,
     DEFAULT_SYSTEM_PROMPT,
@@ -77,6 +82,11 @@ class LlmSettings:
     thinking: bool = False  # let the model reason first: slower, costs more
 
 
+def engine_label(asr: AsrSettings) -> str:
+    """What transcribes, for status text: "Deepgram nova-3" or the local model's name."""
+    return f"Deepgram {asr.deepgram_model}" if asr.engine == ASR_ENGINE_DEEPGRAM else asr.model
+
+
 @dataclass
 class AudioSettings:
     mic_device: str = ""  # device name; "" = Windows default
@@ -86,7 +96,9 @@ class AudioSettings:
 
 @dataclass
 class AsrSettings:
-    model: str = DEFAULT_ASR_MODEL
+    engine: str = DEFAULT_ASR_ENGINE  # "local" (Faster-Whisper) or "deepgram" (cloud)
+    deepgram_model: str = DEFAULT_DEEPGRAM_MODEL
+    model: str = DEFAULT_ASR_MODEL  # local Whisper model
     cpu_threads: int = 4
     beam_size: int = 1
     endpoint_silence_ms: int = 600
@@ -145,6 +157,10 @@ class Settings:
         s.display.font_size = min(20, max(8, int(s.display.font_size)))
         if s.asr.model not in ASR_MODELS:
             s.asr.model = DEFAULT_ASR_MODEL
+        if s.asr.engine not in ASR_ENGINES:
+            s.asr.engine = DEFAULT_ASR_ENGINE
+        if s.asr.deepgram_model not in DEEPGRAM_MODELS:
+            s.asr.deepgram_model = DEFAULT_DEEPGRAM_MODEL
         s.asr.cpu_threads = min(16, max(1, s.asr.cpu_threads))
         s.asr.beam_size = min(5, max(1, s.asr.beam_size))
         s.asr.endpoint_silence_ms = min(2000, max(200, s.asr.endpoint_silence_ms))

@@ -54,6 +54,8 @@ class ModelStatus:
     name: str = ""
     progress: float | None = None  # 0..1 while downloading
     error: str = ""
+    remote: bool = False  # a cloud engine (Deepgram), not a local model
+    config_required: bool = False  # the user must act (missing/rejected key, no credit)
 
 
 @dataclass(frozen=True)
