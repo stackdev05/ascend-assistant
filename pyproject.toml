@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "interview-assistant"
-version = "0.1.0"
+version = "0.2.0"
 description = "Lightweight local-transcription interview practice assistant for Windows 11"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
