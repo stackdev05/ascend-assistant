@@ -33,7 +33,7 @@ Change them in **Settings → Hotkeys**; a combination another app already uses 
 - **Settings → Transcription** lists the two engines. Select one to see its settings, then click **Set as current** (or double-click it):
   - **Local (this PC):** Faster-Whisper on your CPU. It works offline, and audio never leaves the PC. If lines appear too slowly, choose `base.en` (about 3× faster, a little less accurate), or shorten the end-of-sentence pause.
   - **Deepgram (cloud):** usually faster and more accurate, and light on the CPU. It needs an internet connection and a [Deepgram](https://deepgram.com) API key: paste the key and click **Test Connection**. The key is stored in Windows Credential Manager. Deepgram bills per second of audio sent. The page shows the key's balance; reading it needs a key with the Owner or Admin role (a Member key can transcribe but not see the balance).
-- **Settings → Usage** charts the estimated cost per day for the last 30 days, with DeepSeek answers and Deepgram transcription stacked. It counts on this PC from list prices; your exact bills are on the DeepSeek and Deepgram dashboards.
+- **Settings → Usage** lists the two paid services, DeepSeek (answers) and Deepgram (transcription). Select one to see its estimated cost per day for the last 30 days; the line above the list adds both up. It counts on this PC from list prices; your exact bills are on the DeepSeek and Deepgram dashboards.
 
 ## Troubleshooting
 

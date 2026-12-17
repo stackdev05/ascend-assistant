@@ -86,11 +86,13 @@ from .interview_viewer import InterviewViewer, show_in_folder
 from .theme import COLORS, STATUS_COLORS
 from .widgets.level_meter import LevelMeter
 from .widgets.usage_chart import (
+    DEEPGRAM,
+    DEEPSEEK,
     SERIES,
     UsageChart,
-    deepgram_summary,
-    deepseek_summary,
     format_usd,
+    series_cost,
+    series_details,
 )
 
 log = logging.getLogger(__name__)
@@ -1345,69 +1347,114 @@ class TranscriptionSection(Section):
 
 
 class UsageSection(Section):
-    """Read-only: estimated DeepSeek and Deepgram cost per day for the last 30 days."""
+    """Read-only: estimated cost per day for the last 30 days, one service at a time.
+
+    The list on the left picks the service (DeepSeek answers or Deepgram transcription); the
+    right side shows its totals and its chart. The line above the list adds both up.
+    """
 
     title = "Usage"
     icon = "chart-column"
     resettable = False
     DAYS = 30
+    LIST_WIDTH = 150
+    NOTES = {
+        DEEPSEEK: "Estimated from DeepSeek's list prices, with the off-peak discount (Chinese "
+                  "holidays are not detected). Answers stopped before the end report no "
+                  "usage, so they aren't counted. Your exact bill is on platform.deepseek.com.",
+        DEEPGRAM: "Estimated from Deepgram's pay-as-you-go price per minute of audio sent "
+                  "({price}/min for nova-3, also used for nova-2), billed per second. Your "
+                  "exact bill is on console.deepgram.com.",
+    }
 
     def __init__(self, usage: UsageLog | None = None) -> None:
         super().__init__()
         self._usage = usage
+        self._totals: tuple = ()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        self.totals_lbl = QLabel()
+        self.overall_lbl = QLabel()
+        self.overall_lbl.setWordWrap(True)
+        lay.addWidget(self.overall_lbl)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        self.service_list = QListWidget()
+        self.service_list.setObjectName("promptList")
+        self.service_list.setFixedWidth(self.LIST_WIDTH)
+        self.service_list.setIconSize(QSize(12, 12))
+        for name, color, _hover, _what in SERIES:
+            swatch = QPixmap(12, 12)  # the series color, as on its chart
+            swatch.fill(QColor(color))
+            icon = QIcon(swatch)
+            icon.addPixmap(swatch, QIcon.Mode.Selected)  # not tinted on the selected row
+            item = QListWidgetItem(icon, name)
+            item.setSizeHint(QSize(0, 28))
+            self.service_list.addItem(item)
+        self.service_list.currentRowChanged.connect(self._show_service)
+        body.addWidget(self.service_list)
+
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        top = QHBoxLayout()
+        self.name_lbl = QLabel()
+        self.name_lbl.setObjectName("panelTitle")
         self.today_lbl = QLabel()
         self.today_lbl.setObjectName("muted")
-        totals = QHBoxLayout()
-        totals.addWidget(self.totals_lbl, 1)
-        totals.addWidget(self.today_lbl)
-        lay.addLayout(totals)
-        self.split_lbl = QLabel()
-        self.split_lbl.setObjectName("muted")
-        self.split_lbl.setWordWrap(True)
-        lay.addWidget(self.split_lbl)
+        top.addWidget(self.name_lbl, 1)
+        top.addWidget(self.today_lbl)
+        right.addLayout(top)
+        self.totals_lbl = QLabel()
+        self.totals_lbl.setWordWrap(True)
+        right.addWidget(self.totals_lbl)
         caption = QLabel(f"Estimated cost per day, last {self.DAYS} days (USD)")
-        caption.setObjectName("panelTitle")
-        caption_row = QHBoxLayout()
-        caption_row.setSpacing(14)
-        caption_row.addWidget(caption, 1)
-        self.legend = []
-        for name, color, _hover in SERIES:  # swatch in the series color, name in text color
-            item = QLabel(f"<span style='color:{color}'>■</span>&nbsp;{name}")
-            item.setTextFormat(Qt.TextFormat.RichText)
-            self.legend.append(item)
-            caption_row.addWidget(item)
-        lay.addLayout(caption_row)
+        caption.setObjectName("muted")
+        right.addWidget(caption)
         self.chart = UsageChart()
-        lay.addWidget(self.chart)
+        right.addWidget(self.chart, 1)
         self.note = QLabel()
         self.note.setObjectName("muted")
         self.note.setWordWrap(True)
-        lay.addWidget(self.note)
+        right.addWidget(self.note)
+        body.addLayout(right, 1)
+        lay.addLayout(body, 1)
+        self.service_list.setCurrentRow(DEEPSEEK)
 
     def load(self, settings: Settings) -> None:
         self.refresh()
 
+    @property
+    def service(self) -> int:
+        return max(0, self.service_list.currentRow())
+
     def refresh(self, today=None) -> None:
         usage = self._usage or UsageLog(paths.usage_file())
-        days = usage.last_days(self.DAYS, today)
+        self.chart.set_days(usage.last_days(self.DAYS, today))
         total, today_usage = usage.totals(self.DAYS, today)
-        self.chart.set_days(days)
-        self.totals_lbl.setText(
-            f"<b>{format_usd(total.total_cost)}</b> in the last {self.DAYS} days")
-        self.split_lbl.setText(f"{deepseek_summary(total)}   ·   {deepgram_summary(total)}")
-        self.today_lbl.setText(f"Today {format_usd(today_usage.total_cost)}")
         first = usage.first_day()
-        since = f"{first.day} {first:%b %Y}" if first else "today"
-        self.note.setText(
-            f"Estimates, counted on this PC since {since}. DeepSeek: list prices with the "
-            "off-peak discount (Chinese holidays are not detected); answers stopped before "
-            "the end report no usage. Deepgram: pay-as-you-go price per minute of audio sent "
-            f"({format_usd(DEEPGRAM_PRICES['nova-3'])}/min for nova-3, also used for nova-2). "
-            "Your exact bills are on platform.deepseek.com and console.deepgram.com.")
+        self._totals = (total, today_usage, f"{first.day} {first:%b %Y}" if first else "today")
+        self.overall_lbl.setText(
+            f"<b>{format_usd(total.total_cost)}</b> in the last {self.DAYS} days for both "
+            f"services · today {format_usd(today_usage.total_cost)}")
+        for series in (DEEPSEEK, DEEPGRAM):
+            self.service_list.item(series).setToolTip(
+                f"{format_usd(series_cost(total, series))} in the last {self.DAYS} days")
+        self._show_service(self.service)
+
+    def _show_service(self, series: int) -> None:
+        if not 0 <= series < len(SERIES) or not self._totals:
+            return
+        total, today_usage, since = self._totals
+        name, _color, _hover, what = SERIES[series]
+        self.chart.set_series(series)
+        self.name_lbl.setText(f"{name} {what}")
+        self.today_lbl.setText(f"Today {format_usd(series_cost(today_usage, series))}")
+        self.totals_lbl.setText(
+            f"<b>{format_usd(series_cost(total, series))}</b> in the last {self.DAYS} days · "
+            f"{series_details(total, series)}")
+        note = self.NOTES[series].format(price=format_usd(DEEPGRAM_PRICES["nova-3"]))
+        self.note.setText(f"{note} Counted on this PC since {since}.")
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt override
         self.refresh()  # new requests may have finished since the panel opened

@@ -1,10 +1,10 @@
-"""Daily cost for the last 30 days, DeepSeek and Deepgram stacked, drawn with QPainter.
+"""Daily cost of one service (DeepSeek or Deepgram) for the last 30 days, drawn with QPainter.
 
-Two series in fixed categorical order: DeepSeek (blue, at the base) and Deepgram (orange, on
-top); the pair passes the dataviz palette checks on the dark surface. Bars are at most 24 px
-wide, with a 2 px surface gap between the two segments, a 4 px rounded top on the stack only
-and a square base; hairline solid gridlines at clean dollar values; axis text in text colors.
-Hovering a day shows both costs. The legend lives beside the chart caption (SERIES).
+The Usage page picks the service from a list; the chart shows that one series. Each service
+keeps its own fixed color (blue DeepSeek, orange Deepgram; the pair passes the dataviz
+palette checks on the dark surface), so a series looks the same wherever it appears. Bars are
+at most 24 px wide with 4 px rounded tops and a square base; hairline solid gridlines at
+clean dollar values; axis text in text colors; hovering a bar shows that day's numbers.
 """
 
 from __future__ import annotations
@@ -25,12 +25,11 @@ RADIUS = 4
 LEFT_AXIS_W = 58
 BOTTOM_AXIS_H = 22
 TOP_PAD = 8
-SEGMENT_GAP = 2  # surface gap between stacked segments
 GRID_COLOR = QColor(COLORS["border"])
-# (name, color, hover color), bottom to top
-SERIES = (("DeepSeek", "#4f8cff", "#7aa8ff"),
-          ("Deepgram", "#e76624", "#f08a55"))
-BAR_COLOR = QColor(SERIES[0][1])
+DEEPSEEK, DEEPGRAM = 0, 1
+# (name, color, hover color, what it measures), by series index
+SERIES = (("DeepSeek", "#4f8cff", "#7aa8ff", "answers"),
+          ("Deepgram", "#e76624", "#f08a55", "transcription"))
 
 
 def nice_ticks(max_value: float, count: int = 4) -> list[float]:
@@ -81,32 +80,34 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-def deepseek_summary(usage: DayUsage) -> str:
-    return (f"DeepSeek {format_usd(usage.cost)} · {_plural(usage.requests, 'answer')} · "
-            f"{format_tokens(usage.tokens)}")
+def series_cost(usage: DayUsage, series: int) -> float:
+    return usage.dg_cost if series == DEEPGRAM else usage.cost
 
 
-def deepgram_summary(usage: DayUsage) -> str:
-    return (f"Deepgram {format_usd(usage.dg_cost)} · {format_minutes(usage.dg_seconds)} of "
-            f"audio · {_plural(usage.dg_requests, 'sentence')}")
+def series_count(usage: DayUsage, series: int) -> int:
+    return usage.dg_requests if series == DEEPGRAM else usage.requests
 
 
-def day_tooltip(day: date, usage: DayUsage) -> str:
+def series_details(usage: DayUsage, series: int) -> str:
+    """What the cost paid for: answers and tokens, or audio and sentences."""
+    if series == DEEPGRAM:
+        return (f"{format_minutes(usage.dg_seconds)} of audio · "
+                f"{_plural(usage.dg_requests, 'sentence')}")
+    return f"{_plural(usage.requests, 'answer')} · {format_tokens(usage.tokens)}"
+
+
+def day_tooltip(day: date, usage: DayUsage, series: int = DEEPSEEK) -> str:
     when = f"{day:%a} {day.day} {day:%b}"
-    if not usage.any_requests:
-        return f"{when}: no requests"
-    lines = [f"{when}: {format_usd(usage.total_cost)}"]
-    if usage.requests:
-        lines.append(deepseek_summary(usage))
-    if usage.dg_requests:
-        lines.append(deepgram_summary(usage))
-    return "\n".join(lines)
+    if not series_count(usage, series):
+        return f"{when}: no {SERIES[series][3]}"
+    return f"{when}: {format_usd(series_cost(usage, series))} · {series_details(usage, series)}"
 
 
 class UsageChart(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._days: list[tuple[date, DayUsage]] = []
+        self._series = DEEPSEEK
         self._hover = -1
         self.setMouseTracking(True)
         self.setMinimumHeight(180)
@@ -120,16 +121,28 @@ class UsageChart(QWidget):
         self._hover = -1
         self.update()
 
+    @property
+    def series(self) -> int:
+        return self._series
+
+    def set_series(self, series: int) -> None:
+        self._series = series if series in (DEEPSEEK, DEEPGRAM) else DEEPSEEK
+        self._hover = -1
+        self.update()
+
+    def _value(self, usage: DayUsage) -> float:
+        return series_cost(usage, self._series)
+
     # --- geometry (also used by tests) -------------------------------------------------------
     def plot_rect(self) -> QRectF:
         return QRectF(LEFT_AXIS_W, TOP_PAD, max(1, self.width() - LEFT_AXIS_W - 4),
                       max(1, self.height() - TOP_PAD - BOTTOM_AXIS_H))
 
     def ticks(self) -> list[float]:
-        return nice_ticks(max((u.total_cost for _, u in self._days), default=0.0))
+        return nice_ticks(max((self._value(u) for _, u in self._days), default=0.0))
 
     def bar_rects(self) -> list[QRectF]:
-        """One rect per day for the whole stack (zero height for days without cost)."""
+        """One rect per day (zero height for days without cost)."""
         if not self._days:
             return []
         plot = self.plot_rect()
@@ -138,32 +151,11 @@ class UsageChart(QWidget):
         width = max(2.0, min(BAR_MAX_W, slot - BAR_GAP))
         rects = []
         for i, (_, u) in enumerate(self._days):
-            h = plot.height() * (u.total_cost / top) if u.total_cost > 0 else 0.0
+            value = self._value(u)
+            h = plot.height() * (value / top) if value > 0 else 0.0
             x = plot.left() + i * slot + (slot - width) / 2
             rects.append(QRectF(x, plot.bottom() - h, width, h))
         return rects
-
-    def segment_rects(self) -> list[tuple[QRectF, QRectF]]:
-        """(DeepSeek, Deepgram) per day; the upper segment gives up SEGMENT_GAP to the gap.
-
-        A segment that exists keeps at least 1 px, so a tiny cost never disappears.
-        """
-        plot = self.plot_rect()
-        top = self.ticks()[-1] or 1.0
-        out = []
-        for rect, (_, u) in zip(self.bar_rects(), self._days, strict=True):
-            low_h = plot.height() * u.cost / top if u.cost > 0 else 0.0
-            if u.cost > 0:
-                low_h = max(1.0, low_h)
-            low = QRectF(rect.left(), plot.bottom() - low_h, rect.width(), low_h)
-            if u.dg_cost > 0:
-                start = low.top() - (SEGMENT_GAP if low_h > 0 else 0)
-                high_top = min(rect.top(), start - 1.0)
-                high = QRectF(rect.left(), high_top, rect.width(), start - high_top)
-            else:
-                high = QRectF(rect.left(), low.top(), rect.width(), 0.0)
-            out.append((low, high))
-        return out
 
     def index_at(self, x: float) -> int:
         plot = self.plot_rect()
@@ -173,7 +165,7 @@ class UsageChart(QWidget):
 
     @property
     def has_data(self) -> bool:
-        return any(u.any_requests for _, u in self._days)
+        return any(series_count(u, self._series) for _, u in self._days)
 
     # --- painting ----------------------------------------------------------------------------
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
@@ -199,18 +191,17 @@ class UsageChart(QWidget):
 
         if not self.has_data:
             p.setPen(muted)
-            p.drawText(plot, Qt.AlignmentFlag.AlignCenter, "No usage recorded yet")
+            name, _color, _hover, what = SERIES[self._series]
+            p.drawText(plot, Qt.AlignmentFlag.AlignCenter, f"No {name} {what} recorded yet")
             return
 
         p.setPen(Qt.PenStyle.NoPen)
-        for i, segments in enumerate(self.segment_rects()):
-            top_index = 1 if segments[1].height() > 0 else 0  # only the stack top is rounded
-            for s, rect in enumerate(segments):
-                if rect.height() <= 0:
-                    continue
-                _name, color, hover = SERIES[s]
-                p.setBrush(QColor(hover if i == self._hover else color))
-                p.drawPath(_bar_path(rect) if s == top_index else _square_path(rect))
+        _name, color, hover, _what = SERIES[self._series]
+        for i, rect in enumerate(self.bar_rects()):
+            if rect.height() <= 0:
+                continue
+            p.setBrush(QColor(hover if i == self._hover else color))
+            p.drawPath(_bar_path(rect))
 
         # Date labels: today on the right, then every 7 days back (they never collide).
         p.setPen(muted)
@@ -233,7 +224,8 @@ class UsageChart(QWidget):
             self.update()
         if i >= 0:
             day, usage = self._days[i]
-            QToolTip.showText(event.globalPosition().toPoint(), day_tooltip(day, usage), self)
+            QToolTip.showText(event.globalPosition().toPoint(),
+                              day_tooltip(day, usage, self._series), self)
         else:
             QToolTip.hideText()
 
@@ -241,12 +233,6 @@ class UsageChart(QWidget):
         self._hover = -1
         self.update()
         super().leaveEvent(event)
-
-
-def _square_path(rect: QRectF) -> QPainterPath:
-    path = QPainterPath()
-    path.addRect(rect)
-    return path
 
 
 def _bar_path(rect: QRectF) -> QPainterPath:

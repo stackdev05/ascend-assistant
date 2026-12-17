@@ -27,7 +27,8 @@ from interview_assistant.llm.summary import SUMMARY_PROMPT, summary_messages, su
 from interview_assistant.llm.worker import LlmWorker
 from interview_assistant.ui.settings_panel import SettingsPanel, UsageSection
 from interview_assistant.ui.widgets.usage_chart import (
-    SEGMENT_GAP,
+    DEEPGRAM,
+    DEEPSEEK,
     UsageChart,
     day_tooltip,
     format_minutes,
@@ -233,38 +234,41 @@ def test_chart_draws_30_bars_scaled_to_the_top_tick(qtbot):
     chart.grab()  # paints without error
 
 
-def test_chart_stacks_deepgram_on_deepseek_with_a_gap(qtbot):
+def test_chart_shows_the_selected_service(qtbot):
     chart = UsageChart()
     qtbot.addWidget(chart)
     chart.resize(560, 240)
-    days = days_with({0: 0.01, 1: 0.004})
+    days = days_with({0: 0.01})
     days[-1] = (days[-1][0], DayUsage(requests=1, cost=0.01, dg_requests=5, dg_seconds=60,
-                                      dg_cost=0.005))
+                                      dg_cost=0.004))
     days[-3] = (days[-3][0], DayUsage(dg_requests=1, dg_seconds=30, dg_cost=0.002))
     chart.set_days(days)
     plot = chart.plot_rect()
-    top = chart.ticks()[-1]
-    assert top >= 0.015  # scaled to the stacked total
-    (low, high), (low2, high2), (low3, high3) = chart.segment_rects()[-1:-4:-1]
-    assert low.bottom() == pytest.approx(plot.bottom())
-    assert low.height() == pytest.approx(plot.height() * 0.01 / top)
-    assert high.bottom() == pytest.approx(low.top() - SEGMENT_GAP)
-    assert high.top() == pytest.approx(chart.bar_rects()[-1].top())
-    assert high2.height() == 0 and low2.height() > 0  # DeepSeek only
-    assert low3.height() == 0 and high3.bottom() == pytest.approx(plot.bottom())  # Deepgram only
+    assert chart.series == DEEPSEEK and chart.bar_rects()[-3].height() == 0
+    assert chart.bar_rects()[-1].height() == pytest.approx(
+        plot.height() * 0.01 / chart.ticks()[-1])
+    chart.set_series(DEEPGRAM)
+    rects = chart.bar_rects()
+    assert chart.ticks()[-1] == pytest.approx(0.004)  # scaled to Deepgram alone
+    assert rects[-1].height() == pytest.approx(plot.height())
+    assert rects[-3].height() == pytest.approx(plot.height() / 2)
+    assert rects[-2].height() == 0
     chart.grab()
+    chart.set_days(days_with({0: 0.01}))  # DeepSeek data only
+    assert not chart.has_data
+    chart.set_series(DEEPSEEK)
+    assert chart.has_data
 
 
 def test_chart_tooltip_and_empty_state(qtbot):
     d = date(2026, 12, 9)
-    assert day_tooltip(d, DayUsage(requests=14, hit=30_000, miss=5_000, output=3_000,
-                                   cost=0.0123)) == \
-        "Wed 9 Dec: $0.0123\nDeepSeek $0.0123 · 14 answers · 38k tokens"
-    assert day_tooltip(d, DayUsage(requests=1, cost=0.01, dg_requests=12, dg_seconds=150,
-                                   dg_cost=0.0108)).splitlines() == [
-        "Wed 9 Dec: $0.0208", "DeepSeek $0.01 · 1 answer · 0 tokens",
-        "Deepgram $0.0108 · 2.5 min of audio · 12 sentences"]
-    assert day_tooltip(d, DayUsage()) == "Wed 9 Dec: no requests"
+    day = DayUsage(requests=14, hit=30_000, miss=5_000, output=3_000, cost=0.0123,
+                   dg_requests=12, dg_seconds=150, dg_cost=0.0108)
+    assert day_tooltip(d, day) == "Wed 9 Dec: $0.0123 · 14 answers · 38k tokens"
+    assert day_tooltip(d, day, DEEPGRAM) == \
+        "Wed 9 Dec: $0.0108 · 2.5 min of audio · 12 sentences"
+    assert day_tooltip(d, DayUsage()) == "Wed 9 Dec: no answers"
+    assert day_tooltip(d, DayUsage(), DEEPGRAM) == "Wed 9 Dec: no transcription"
     assert [format_minutes(x) for x in (45, 150, 2520, 8280)] == \
         ["45 s", "2.5 min", "42 min", "2.3 h"]
     chart = UsageChart()
@@ -274,31 +278,40 @@ def test_chart_tooltip_and_empty_state(qtbot):
     chart.grab()
 
 
-def test_usage_page_shows_totals_and_note(qtbot, tmp_path):
+def test_usage_page_lists_the_services_and_shows_one(qtbot, tmp_path):
     log = UsageLog(tmp_path / "usage.json")
     log.record("deepseek-flash", USAGE)
     log.record("deepseek-flash", USAGE)
+    log.record_deepgram("nova-3", 90)
     panel = SettingsPanel(sm.Settings(), usage=log)
     qtbot.addWidget(panel)
     panel.show_section("Usage")
     page = panel.current_section
     assert isinstance(page, UsageSection)
-    assert "last 30 days" in page.totals_lbl.text()
-    assert "DeepSeek" in page.split_lbl.text() and "2 answers" in page.split_lbl.text()
-    assert "Deepgram $0 · 0 s of audio" in page.split_lbl.text()
-    assert [x.text().split(";")[-1] for x in page.legend] == ["DeepSeek", "Deepgram"]
-    assert "Deepgram" in page.note.text()
+    names = [page.service_list.item(i).text() for i in range(page.service_list.count())]
+    assert names == ["DeepSeek", "Deepgram"]
+    assert "both services" in page.overall_lbl.text()
+    assert page.service == DEEPSEEK and page.chart.series == DEEPSEEK
+    assert page.name_lbl.text() == "DeepSeek answers"
+    assert "2 answers" in page.totals_lbl.text() and "last 30 days" in page.totals_lbl.text()
     assert page.today_lbl.text().startswith("Today $")
-    assert "counted on this PC since" in page.note.text()
+    assert "platform.deepseek.com" in page.note.text()
+    assert "Counted on this PC since" in page.note.text()
+    assert page.chart.has_data
+    page.service_list.setCurrentRow(DEEPGRAM)
+    assert page.chart.series == DEEPGRAM and page.name_lbl.text() == "Deepgram transcription"
+    assert "1.5 min of audio · 1 sentence" in page.totals_lbl.text()
+    assert "console.deepgram.com" in page.note.text() and "$0.0043/min" in page.note.text()
     assert page.chart.has_data
     assert not panel.reset_btn.isEnabled()  # nothing to reset on this page
     panel.show_section("Display")
     assert panel.reset_btn.isEnabled()
-    log.record("deepseek-flash", USAGE)
+    log.record_deepgram("nova-3", 30)
     panel.show()
     panel.show_section("Usage")
     qtbot.wait(20)
-    assert "3 answers" in page.split_lbl.text()  # refreshed when shown
+    assert page.service == DEEPGRAM  # the choice survives a refresh
+    assert "2 sentences" in page.totals_lbl.text()  # refreshed when shown
 
 
 # --- export + summary prompt ---------------------------------------------------------------------
