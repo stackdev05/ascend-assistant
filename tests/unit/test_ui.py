@@ -21,7 +21,7 @@ def test_transcript_appends_and_escapes(qtbot):
     w.transcript.append_segment("loopback", datetime(2026, 1, 1, 10, 42, 5), "Tell me <about> you")
     w.transcript.append_segment("mic", datetime(2026, 1, 1, 10, 42, 19), "Sure.")
     text = w.transcript.toPlainText()
-    assert "10:42:05  Them: Tell me <about> you" in text.replace("\xa0", " ")
+    assert "10:42:05  Interviewer: Tell me <about> you" in text.replace("\xa0", " ")
     assert "You: Sure." in text
 
 
@@ -263,7 +263,7 @@ def test_transcript_lines_reach_window_and_store(qtbot, qapp, tmp_path):
     app.transcription.transcript.emit(
         Transcript("mic", "Because of the team.", datetime(2026, 1, 1, 9, 0, 9), 1.2, 0.4, 0.9))
     text = app.window.transcript.toPlainText().replace("\xa0", " ")
-    assert "09:00:05  Them: Why this company?" in text
+    assert "09:00:05  Interviewer: Why this company?" in text
     assert "09:00:09  You: Because of the team." in text
     assert [s.source for s in app.transcript.snapshot()] == ["loopback", "mic"]
     app.window.clear_transcript_requested.emit()

@@ -134,8 +134,8 @@ widget from a worker thread.
 - **Icons:** Lucide SVGs (ISC license), copied into `assets/icons` in the same format.
   `--self-test` counts them.
 - **Action bar:** 34×34 icon-only buttons, each with a tooltip.
-- **Speaker labels:** the transcript view says "You" / "Them". The LLM context and saved files
-  say "Interviewer".
+- **Speaker labels:** "You" and "Interviewer" everywhere: the transcript view, the LLM context
+  and saved files.
 
 ### DeepSeek
 

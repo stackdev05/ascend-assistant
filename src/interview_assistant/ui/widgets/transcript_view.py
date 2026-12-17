@@ -18,11 +18,11 @@ from PySide6.QtCore import Signal
 from PySide6.QtGui import QResizeEvent, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QPlainTextEdit, QWidget
 
-from ..theme import COLORS, content_font
+from ..theme import COLORS, ContentFont
 
 MAX_SEGMENTS = 2000
 TURN_GAP_S = 60.0
-SPEAKERS = {"mic": ("You", COLORS["you"]), "loopback": ("Them", COLORS["interviewer"])}
+SPEAKERS = {"mic": ("You", COLORS["you"]), "loopback": ("Interviewer", COLORS["interviewer"])}
 
 Line = tuple[datetime, str, str]  # (started_at, source, text)
 
@@ -55,12 +55,12 @@ class TranscriptView(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self._lines: list[Line] = []
         self._timestamps = True
+        self._font = ContentFont(self)
 
     def set_content_font_size(self, point_size: int) -> None:
         """The transcript text follows the Font size setting (the rest of the UI does not)."""
-        if self.font().pointSize() == point_size:
+        if not self._font.set(point_size):
             return
-        self.setFont(content_font(point_size))
         self._render_all()
         self.scroll_to_end()
 

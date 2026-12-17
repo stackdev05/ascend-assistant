@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QTextBrowser, QVBoxLayout, QWidget
 
-from ..theme import content_font
+from ..theme import ContentFont
 
 RENDER_INTERVAL_MS = 50
 CURSOR = " ▍"
@@ -41,6 +41,7 @@ class AnswerView(QWidget):
         self._browser.setPlaceholderText(
             "Press Suggest for an answer")  # short: placeholders don't wrap
         lay.addWidget(self._browser, 1)
+        self._font = ContentFont(self._browser, on_restored=self._rerender)
 
         self._text = ""
         self._streaming = False
@@ -90,15 +91,16 @@ class AnswerView(QWidget):
 
     def set_content_font_size(self, point_size: int) -> None:
         """The answer text follows the Font size setting; Markdown headings scale from it."""
-        if self._browser.font().pointSize() == point_size:
-            return
-        self._browser.setFont(content_font(point_size))
-        if self._text:
-            self._dirty = True
-            self._render()
+        if self._font.set(point_size):
+            self._rerender()
 
     def content_font_size(self) -> int:
         return self._browser.font().pointSize()
+
+    def _rerender(self) -> None:
+        if self._text:
+            self._dirty = True
+            self._render()
 
     def set_title_visible(self, visible: bool) -> None:
         """Compact mode hides the "Suggested answer" title to save a line."""

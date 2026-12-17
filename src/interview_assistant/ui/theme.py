@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
+from PySide6.QtCore import QEvent, QObject, QTimer
 from PySide6.QtGui import QColor, QFont, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from ..core.health import Status
 
@@ -50,6 +52,54 @@ def ui_font(point_size: int = UI_FONT_PT) -> QFont:
 def content_font(point_size: int) -> QFont:
     """Font for the transcript and the suggested answer, at the user's chosen size."""
     return ui_font(point_size)
+
+
+class ContentFont(QObject):
+    """Keeps a text view at the content font size.
+
+    A style re-polish resets a font set with setFont() back to the UI font (10 pt). Windows
+    triggers one on a theme change (dark mode, accent color, display scaling), and so does
+    applying the style sheet again. When that happens the size is put back, then
+    ``on_restored`` runs (the answer re-renders its Markdown, whose headings scale from it).
+    """
+
+    def __init__(self, widget: QWidget, on_restored: Callable[[], None] | None = None) -> None:
+        super().__init__(widget)
+        self._widget = widget
+        self._point_size: int | None = None
+        self._on_restored = on_restored
+        self._pending = False
+        widget.installEventFilter(self)
+
+    @property
+    def point_size(self) -> int:
+        return self._point_size or self._widget.font().pointSize()
+
+    def set(self, point_size: int) -> bool:
+        """Use this size from now on; False if it is already the one shown."""
+        same = point_size == self._point_size and self._widget.font().pointSize() == point_size
+        self._point_size = point_size
+        if same:
+            return False
+        self._widget.setFont(content_font(point_size))
+        return True
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if (obj is self._widget and event.type() == QEvent.Type.FontChange
+                and self._point_size is not None and not self._pending
+                and self._widget.font().pointSize() != self._point_size):
+            self._pending = True
+            # once Qt has finished its own font update; skipped if the view is gone by then
+            QTimer.singleShot(0, self, self._restore)
+        return False
+
+    def _restore(self) -> None:
+        self._pending = False
+        if self._point_size is None or self._widget.font().pointSize() == self._point_size:
+            return
+        self._widget.setFont(content_font(self._point_size))
+        if self._on_restored is not None:
+            self._on_restored()
 
 
 def apply_theme(app: QApplication) -> None:

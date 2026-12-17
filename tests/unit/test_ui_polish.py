@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 
 import pytest
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QPushButton, QWidget
 
 from interview_assistant.config import secrets
 from interview_assistant.config import settings as sm
@@ -42,7 +42,7 @@ def test_same_speaker_lines_continue_one_turn(qtbot):
     v.append_segment("mic", at(44), "Okay, so.")
     assert paragraphs(v) == [
         "07:49:15  You: and locate your middle. Yes, I can hear you well.",
-        "07:49:36  Them: Can you tell me about a time? What was your approach?",
+        "07:49:36  Interviewer: Can you tell me about a time? What was your approach?",
         "07:49:59  You: Okay, so.",
     ]
 
@@ -63,9 +63,9 @@ def test_late_line_is_placed_in_speech_order(qtbot):
     v.append_segment("mic", at(25), "Yes, okay.")  # held back by the echo check
     v.append_segment("loopback", at(29), "And what did you learn?")
     assert paragraphs(v) == [
-        "07:49:36  Them: Can you tell me about a time?",
+        "07:49:36  Interviewer: Can you tell me about a time?",
         "07:49:40  You: Yes, okay.",
-        "07:49:42  Them: What was your approach? And what did you learn?",
+        "07:49:42  Interviewer: What was your approach? And what did you learn?",
     ]
     v.clear()
     v.append_segment("mic", at(100), "Fresh start.")
@@ -226,9 +226,9 @@ def test_timestamps_can_be_hidden(qtbot):
     v.append_segment("mic", at(0), "Hello there.")
     v.append_segment("loopback", at(5), "Hi.")
     v.set_show_timestamps(False)
-    assert paragraphs(v) == ["You: Hello there.", "Them: Hi."]
+    assert paragraphs(v) == ["You: Hello there.", "Interviewer: Hi."]
     v.append_segment("loopback", at(7), "Tell me more.")
-    assert paragraphs(v)[-1] == "Them: Hi. Tell me more."
+    assert paragraphs(v)[-1] == "Interviewer: Hi. Tell me more."
     v.set_show_timestamps(True)
     assert paragraphs(v)[0].startswith("07:49:15  You:")
 
@@ -354,6 +354,40 @@ def test_font_size_changes_only_the_transcript_and_the_answer(qtbot, qapp):
     assert w.answer._title.font().pointSize() == theme.UI_FONT_PT
     assert qapp.font().pointSize() == theme.UI_FONT_PT
     assert "Hello" in w.answer.plain_text()  # re-rendered, not lost
+
+
+def heading_size(answer) -> float:
+    block = answer._browser.document().begin()  # "### Plan" renders 1.2x the body size
+    return block.begin().fragment().charFormat().font().pointSizeF()
+
+
+def test_content_font_survives_a_style_repolish(qtbot, qapp):
+    """A Windows theme change or a re-polish reset setFont() to the UI font (the answer then
+    looked smaller than the transcript); both views now put their size back."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    from interview_assistant.ui import theme
+
+    theme.apply_theme(qapp)
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.show()
+    w.answer.begin()
+    w.answer.append_delta("### Plan\nFan out work.")
+    w.answer.finish()
+    w.set_content_font_size(14)
+    assert heading_size(w.answer) == pytest.approx(16.8)
+    browser = w.answer._browser
+    browser.style().unpolish(browser)
+    browser.style().polish(browser)  # the answer alone
+    qtbot.waitUntil(lambda: w.answer.content_font_size() == 14, timeout=1000)
+    assert heading_size(w.answer) == pytest.approx(16.8)  # Markdown re-rendered
+    for widget in (w, *w.findChildren(QWidget)):
+        QCoreApplication.sendEvent(widget, QEvent(QEvent.Type.ThemeChange))
+    qapp.setStyleSheet(qapp.styleSheet())
+    qtbot.waitUntil(lambda: w.answer.content_font_size() == 14
+                    and w.transcript.font().pointSize() == 14, timeout=1000)
+    assert w.status_pill.font().pointSize() == theme.UI_FONT_PT  # the rest stays UI size
 
 
 def test_display_settings_apply_font_and_action_bar_in_the_app(qtbot, qapp, tmp_path):
