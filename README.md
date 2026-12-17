@@ -1,6 +1,6 @@
 # Interview Assistant
 
-A lightweight Windows 11 desktop app for interview practice. It transcribes your microphone ("You") and the call audio ("Interviewer"), either locally with Faster-Whisper or in the cloud with Deepgram. When you press a hotkey or click Suggest Answer, it streams a suggested answer from DeepSeek.
+A lightweight Windows 11 desktop app for interview practice. It transcribes your microphone ("You") and the call audio ("Interviewer"), either locally with Faster-Whisper or in the cloud with Deepgram. When you press a hotkey or click Suggest Answer, it streams a suggested answer from the AI provider you choose: DeepSeek, Claude or Gemini.
 
 Audio is never saved, and the transcript lives in memory only. With the **Local** engine (the default), audio never leaves your machine. With **Deepgram**, the audio of each sentence is sent to Deepgram over HTTPS to be transcribed. If you transcribe a call, tell the other participants where local law requires it.
 
@@ -9,7 +9,7 @@ Audio is never saved, and the transcript lives in memory only. With the **Local*
 1. Unzip `InterviewAssistant-<version>-win64.zip` to a folder you can write to, such as `%LOCALAPPDATA%\Programs\InterviewAssistant`.
 2. Run `InterviewAssistant.exe`. The build is not code-signed, so Windows SmartScreen may warn on first start: click **More info → Run anyway**.
 3. On first start the speech model downloads once (about 480 MB for `small.en`, 145 MB for `base.en`). The status shows the progress.
-4. Open **⚙ Settings**, paste your DeepSeek API key and click **Test Connection**. The key is stored in Windows Credential Manager, never in a file.
+4. Open **⚙ Settings → API**, select your AI provider (DeepSeek, Claude or Gemini), paste its API key, click **Test Connection**, then **Set as current**. Keys are stored in Windows Credential Manager, never in a file.
 
 The status turns green **Listening** only when the model is ready, both audio streams are delivering sound, and an API key is set.
 
@@ -33,14 +33,18 @@ Change them in **Settings → Hotkeys**; a combination another app already uses 
 - **Settings → Transcription** lists the two engines. Select one to see its settings, then click **Set as current** (or double-click it):
   - **Local (this PC):** Faster-Whisper on your CPU. It works offline, and audio never leaves the PC. If lines appear too slowly, choose `base.en` (about 3× faster, a little less accurate), or shorten the end-of-sentence pause.
   - **Deepgram (cloud):** usually faster and more accurate, and light on the CPU. It needs an internet connection and a [Deepgram](https://deepgram.com) API key: paste the key and click **Test Connection**. The key is stored in Windows Credential Manager. Deepgram bills per second of audio sent. The page shows the key's balance; reading it needs a key with the Owner or Admin role (a Member key can transcribe but not see the balance).
-- **Settings → Usage** lists the two paid services, DeepSeek (answers) and Deepgram (transcription). Select one to see its estimated cost per day for the last 30 days; the line above the list adds both up. It counts on this PC from list prices; your exact bills are on the DeepSeek and Deepgram dashboards.
+- **Settings → API** lists the AI providers. The current one writes both the suggested answers and the interview summaries, and only it receives transcript text:
+  - **DeepSeek:** fast and low-cost; the page shows the account balance.
+  - **Claude:** Anthropic's models (Opus 5.5 by default, or Sonnet / Haiku 5.5). Claude always reasons a little; "Think before answering" raises how much. Temperature isn't used. On Opus and Sonnet a declined request is retried on another Claude model automatically.
+  - **Gemini:** Google's models (Gemini 3.8 Flash by default). Google doesn't offer the API in every country; from an unsupported location the app says so.
+- **Settings → Usage** lists the paid services: DeepSeek, Claude, Gemini (answers and summaries) and Deepgram (transcription). Select one to see its estimated cost per day for the last 30 days; the line above the list adds them all up. It counts on this PC from list prices; your exact bills are on each provider's dashboard.
 
 ## Troubleshooting
 
-- **Self-test:** run `InterviewAssistant.exe --self-test --report result.txt`. It checks Qt, Credential Manager, the speech models, both audio streams and the DeepSeek client, then writes `result.txt` (exit code 0 = pass). It never includes your key, transcript or audio.
+- **Self-test:** run `InterviewAssistant.exe --self-test --report result.txt`. It checks Qt, Credential Manager, the speech models, both audio streams and the AI clients, then writes `result.txt` (exit code 0 = pass). It never includes your key, transcript or audio.
 - **Logs:** `%LOCALAPPDATA%\InterviewAssistant\logs\app.log` (also linked in Settings → About). Logs contain timings and status changes, never transcript or answer text.
 - **The mic only records silence:** check that **Settings → Privacy & security → Microphone → Let desktop apps access your microphone** is on.
-- **Settings file:** `%APPDATA%\InterviewAssistant\settings.json`. Delete it to return to defaults (your API key stays in Credential Manager).
+- **Settings file:** `%APPDATA%\InterviewAssistant\settings.json`. Delete it to return to defaults (your API keys stay in Credential Manager).
 
 ## Development setup
 

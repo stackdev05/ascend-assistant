@@ -6,7 +6,7 @@ Green "Listening" means every check passes:
   - microphone stream running, last audio < FRAME_MAX_AGE_S ago
   - call-audio stream running (and delivering audio, when the keep-alive makes that
     expected)
-  - DeepSeek API key stored and not rejected by the server
+  - the current AI provider's API key stored and not rejected by the server
 
 Otherwise the first matching rule in evaluate() decides the status and its message.
 """
@@ -63,6 +63,7 @@ class HealthInputs:
     asr: TranscriptionStatus
     model_name: str  # configured speech model (shown before one is loaded)
     notice: str = ""  # transient info shown while Listening ("switched to …")
+    provider_label: str = "DeepSeek"  # the current AI provider (answers and summaries)
 
 
 def _stalled(src: str, st: SourceStatus, keepalive: bool) -> bool:
@@ -91,7 +92,7 @@ def evaluate(i: HealthInputs) -> HealthReport:
     model, asr = i.asr.model, i.asr
     worker_ok = asr.worker_alive and asr.heartbeat_age < ASR_HEARTBEAT_MAX_S
 
-    key_detail = "rejected by DeepSeek" if i.key_rejected else (
+    key_detail = f"rejected by {i.provider_label}" if i.key_rejected else (
         "stored" if i.has_key else "not set")
     model_detail = f"{model.name or i.model_name} — {model.state.value}"
     if model.state is ModelState.DOWNLOADING and model.progress is not None:
@@ -105,7 +106,7 @@ def evaluate(i: HealthInputs) -> HealthReport:
     else:
         worker_detail = "not running"
     checks = (
-        Check("DeepSeek API key", i.has_key and not i.key_rejected, key_detail),
+        Check(f"{i.provider_label} API key", i.has_key and not i.key_rejected, key_detail),
         *(_audio_check(s, st, i.keepalive) for s, st in i.audio.items()),
         Check("Speech model", model.state is ModelState.READY, model_detail),
         Check("Transcriber", worker_ok, worker_detail),
@@ -138,9 +139,10 @@ def evaluate(i: HealthInputs) -> HealthReport:
         pct = f" {model.progress:.0%}" if model.progress is not None else ""
         status, msg = Status.INITIALIZING, f"downloading speech model{pct}…"
     elif not i.has_key:
-        status, msg = Status.CONFIG_REQUIRED, "API key missing"
+        status, msg = Status.CONFIG_REQUIRED, f"{i.provider_label} API key missing"
     elif i.key_rejected:
-        status, msg = Status.ERROR, "API key rejected; check it in Settings"
+        status, msg = Status.ERROR, (f"{i.provider_label} rejected the API key; check it "
+                                     "in Settings")
     elif model.state is not ModelState.READY and model.remote:
         status, msg = Status.INITIALIZING, "connecting to Deepgram…"
     elif model.state is not ModelState.READY:

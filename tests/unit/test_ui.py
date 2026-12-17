@@ -466,16 +466,23 @@ def test_rejected_key_turns_status_red_until_key_changes(qtbot, qapp, tmp_path,
     from tests.fakes import FakeSdk, api_error
 
     secrets.set_api_key("sk-fake0000test1111beef")
-    app = _llm_app(qapp, tmp_path, FakeSdk([api_error(401)]))
+    app = _llm_app(qapp, tmp_path, FakeSdk([api_error(401), api_error(401)]))
     qtbot.addWidget(app.window)
     app.suggest()
     qtbot.waitUntil(lambda: app.key_rejected, timeout=3000)
     report = app.window.status_pill.report
-    assert report.status is Status.ERROR and "API key rejected" in report.message
+    assert report.status is Status.ERROR and "DeepSeek rejected the API key" in report.message
     app._on_settings_saved(sm.Settings())  # saved without changing the key: still rejected
     assert app.key_rejected
     secrets.set_api_key("sk-fake0000test2222beef")
     app._on_settings_saved(sm.Settings())
+    assert not app.key_rejected
+    app.suggest()  # rejected again, then another provider becomes current
+    qtbot.waitUntil(lambda: app.key_rejected, timeout=3000)
+    claude = sm.Settings()
+    claude.llm.provider = "claude"
+    secrets.set_llm_key("claude", "sk-ant-fake0000test")
+    app._on_settings_saved(claude)
     assert not app.key_rejected
 
 

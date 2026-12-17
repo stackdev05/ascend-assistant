@@ -74,8 +74,11 @@ def _check_keyring() -> tuple[str, str]:
     name = f"{type(backend).__module__}.{type(backend).__name__}"
     if "Windows" not in name:
         return FAIL, f"no Windows Credential Manager backend (got {name})"
-    key_state = "stored" if secrets.get_api_key() is not None else "not set yet"
-    return OK, f"Credential Manager available; DeepSeek key {key_state}"
+    from .llm.providers import PROVIDERS
+
+    stored = [p.label for pid, p in PROVIDERS.items() if secrets.get_llm_key(pid) is not None]
+    keys = f"keys stored: {', '.join(stored)}" if stored else "no AI key stored yet"
+    return OK, f"Credential Manager available; {keys}"
 
 
 def _check_vad() -> tuple[str, str]:
@@ -140,11 +143,12 @@ def _check_audio() -> tuple[str, str]:
 
 
 def _check_llm_client() -> tuple[str, str]:
-    from .config.defaults import DEEPSEEK_BASE_URL
-    from .llm.deepseek import DeepSeekClient
+    from .llm.providers import PROVIDERS, Endpoint, make_client
 
-    DeepSeekClient("self-test-not-a-key", DEEPSEEK_BASE_URL)  # builds the HTTP client only
-    return OK, "DeepSeek client builds (no network call)"
+    for pid in PROVIDERS:  # builds each HTTP client only
+        make_client(Endpoint(pid, "self-test-not-a-key"))
+    names = ", ".join(p.label for p in PROVIDERS.values())
+    return OK, f"AI clients build: {names} (no network call)"
 
 
 def _check_hotkeys() -> tuple[str, str]:

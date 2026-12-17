@@ -27,10 +27,16 @@ from .defaults import (
     DEEPSEEK_BASE_URL,
     DEFAULT_ASR_ENGINE,
     DEFAULT_ASR_MODEL,
+    DEFAULT_CLAUDE_MODEL,
     DEFAULT_DEEPGRAM_MODEL,
+    DEFAULT_GEMINI_MODEL,
     DEFAULT_HOTKEYS,
     DEFAULT_LLM_MODEL,
+    DEFAULT_LLM_PROVIDER,
     DEFAULT_SYSTEM_PROMPT,
+    LLM_CLAUDE,
+    LLM_GEMINI,
+    LLM_PROVIDERS,
 )
 
 log = logging.getLogger(__name__)
@@ -70,7 +76,10 @@ def unique_prompt_name(prompts: list[dict], base: str) -> str:
 
 @dataclass
 class LlmSettings:
-    model: str = DEFAULT_LLM_MODEL
+    provider: str = DEFAULT_LLM_PROVIDER  # who writes answers and summaries
+    model: str = DEFAULT_LLM_MODEL  # the DeepSeek model (the name predates the other providers)
+    claude_model: str = DEFAULT_CLAUDE_MODEL
+    gemini_model: str = DEFAULT_GEMINI_MODEL
     base_url: str = DEEPSEEK_BASE_URL
     system_prompt: str = DEFAULT_SYSTEM_PROMPT  # the current prompt's text: what is sent
     prompts: list[dict] = field(default_factory=default_prompts)  # saved: {"name", "text"}
@@ -78,8 +87,24 @@ class LlmSettings:
     context_minutes: int = 10  # transcript window sent with each request
     max_context_chars: int = 12_000  # ~3000 tokens hard cap
     max_tokens: int = 600
-    temperature: float = 0.7  # used only while thinking is off (DeepSeek ignores it otherwise)
+    temperature: float = 0.7  # DeepSeek (thinking off) and Gemini; Claude doesn't take it
     thinking: bool = False  # let the model reason first: slower, costs more
+
+
+def llm_model(llm: LlmSettings, provider_id: str | None = None) -> str:
+    """The model set for a provider (default: the current one)."""
+    pid = provider_id or llm.provider
+    if pid == LLM_CLAUDE:
+        return llm.claude_model
+    if pid == LLM_GEMINI:
+        return llm.gemini_model
+    return llm.model
+
+
+def _model_name(value, default: str) -> str:
+    """A model id typed by the user: kept if it looks like one, else the default."""
+    text = str(value or "").strip()
+    return text if text and len(text) <= 100 and " " not in text else default
 
 
 def engine_label(asr: AsrSettings) -> str:
@@ -154,6 +179,11 @@ class Settings:
                                            if k in DEFAULT_HOTKEYS and isinstance(v, str)}}
         s.display.opacity = min(1.0, max(0.3, float(s.display.opacity)))
         s.llm.temperature = round(min(2.0, max(0.0, float(s.llm.temperature))), 2)
+        if s.llm.provider not in LLM_PROVIDERS:
+            s.llm.provider = DEFAULT_LLM_PROVIDER
+        s.llm.model = _model_name(s.llm.model, DEFAULT_LLM_MODEL)
+        s.llm.claude_model = _model_name(s.llm.claude_model, DEFAULT_CLAUDE_MODEL)
+        s.llm.gemini_model = _model_name(s.llm.gemini_model, DEFAULT_GEMINI_MODEL)
         s.display.font_size = min(20, max(8, int(s.display.font_size)))
         if s.asr.model not in ASR_MODELS:
             s.asr.model = DEFAULT_ASR_MODEL

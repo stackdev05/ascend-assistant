@@ -15,6 +15,7 @@ from interview_assistant.llm.deepseek import (
     LlmError,
     map_error,
 )
+from interview_assistant.llm.providers import Endpoint
 from interview_assistant.llm.worker import AnswerRequest, LlmWorker
 from tests.fakes import FakeSdk, api_error, chunk, fake_client_factory
 
@@ -177,6 +178,7 @@ def test_rejected_key_raises_auth_from_test_calls():
 
 # --- worker ------------------------------------------------------------------------------------
 REQ = AnswerRequest([{"role": "user", "content": "q"}], "deepseek-flash", 600, 0.7)
+EP = Endpoint("deepseek", "key", "url")
 
 
 def collect(worker):
@@ -190,7 +192,7 @@ def collect(worker):
 def test_worker_streams_and_finishes(qtbot):
     w = LlmWorker(fake_client_factory(FakeSdk(["Situation: we had a deadline."])))
     events = collect(w)
-    gen = w.request("key", "url", REQ)
+    gen = w.request(EP, REQ)
     qtbot.waitUntil(lambda: any(e[0] == "finished" for e in events), timeout=3000)
     deltas = "".join(e[2] for e in events if e[0] == "delta")
     assert deltas == "Situation: we had a deadline."
@@ -201,9 +203,9 @@ def test_new_request_supersedes_the_old_one(qtbot):
     sdk = FakeSdk(["slow " * 30, "Second answer."], delay=0.03)
     w = LlmWorker(fake_client_factory(sdk))
     events = collect(w)
-    first = w.request("key", "url", REQ)
+    first = w.request(EP, REQ)
     qtbot.waitUntil(lambda: any(e[0] == "delta" for e in events), timeout=3000)
-    second = w.request("key", "url", REQ)
+    second = w.request(EP, REQ)
     qtbot.waitUntil(lambda: any(e[0] == "finished" for e in events), timeout=5000)
     qtbot.wait(100)
     finished = [e for e in events if e[0] == "finished"]
@@ -216,7 +218,7 @@ def test_cancel_emits_nothing_more(qtbot):
     sdk = FakeSdk(["word " * 40], delay=0.02)
     w = LlmWorker(fake_client_factory(sdk))
     events = collect(w)
-    w.request("key", "url", REQ)
+    w.request(EP, REQ)
     qtbot.waitUntil(lambda: bool(events), timeout=3000)
     w.cancel()
     qtbot.wait(50)
@@ -231,16 +233,17 @@ def test_cancel_emits_nothing_more(qtbot):
 def test_worker_reports_failures(qtbot, reply, kind):
     w = LlmWorker(fake_client_factory(FakeSdk([reply])))
     events = collect(w)
-    gen = w.request("key", "url", REQ)
+    gen = w.request(EP, REQ)
     qtbot.waitUntil(lambda: any(e[0] == "failed" for e in events), timeout=3000)
     (_, g, err), = [e for e in events if e[0] == "failed"]
     assert g == gen and err.kind is kind
 
 
-def test_client_is_reused_per_key(qtbot):
+def test_client_is_reused_per_provider_and_key(qtbot):
     created = []
     w = LlmWorker(fake_client_factory(FakeSdk(), created))
-    a = w.client_for("key1", "url")
-    assert w.client_for("key1", "url") is a
-    assert w.client_for("key2", "url") is not a
-    assert created == ["key1", "key2"]
+    a = w.client_for(Endpoint("deepseek", "key1", "url"))
+    assert w.client_for(Endpoint("deepseek", "key1", "url")) is a
+    assert w.client_for(Endpoint("deepseek", "key2", "url")) is not a
+    assert w.client_for(Endpoint("claude", "key1")) is not a
+    assert created == ["key1", "key2", "key1"]

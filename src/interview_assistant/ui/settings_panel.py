@@ -61,10 +61,12 @@ from ..config.defaults import (
     DEFAULT_ASR_ENGINE,
     DEFAULT_ASR_MODEL,
     DEFAULT_DEEPGRAM_MODEL,
-    DEFAULT_LLM_MODEL,
+    DEFAULT_LLM_PROVIDER,
     DEFAULT_SYSTEM_PROMPT,
     HOTKEY_LABELS,
-    KNOWN_LLM_MODELS,
+    LLM_CLAUDE,
+    LLM_DEEPSEEK,
+    LLM_GEMINI,
 )
 from ..config.settings import (
     DEFAULT_PROMPT_NAME,
@@ -73,21 +75,29 @@ from ..config.settings import (
     clean_prompt_name,
     default_prompts,
     find_prompt,
+    llm_model,
     normalize_prompts,
     unique_prompt_name,
 )
 from ..core import hotkeys as hk
 from ..core.health import Status
 from ..core.library import Entry, InterviewLibrary, LibraryError
-from ..core.usage import DEEPGRAM_PRICES, UsageLog, deepgram_price_for
-from ..llm.deepseek import DeepSeekClient, LlmError
+from ..core.usage import (
+    CLAUDE,
+    DEEPGRAM,
+    DEEPGRAM_PRICES,
+    DEEPSEEK,
+    GEMINI,
+    UsageLog,
+    deepgram_price_for,
+)
+from ..llm.errors import LlmError
+from ..llm.providers import PROVIDERS, Endpoint, Provider, make_client
 from . import icons
 from .interview_viewer import InterviewViewer, show_in_folder
 from .theme import COLORS, STATUS_COLORS
 from .widgets.level_meter import LevelMeter
 from .widgets.usage_chart import (
-    DEEPGRAM,
-    DEEPSEEK,
     SERIES,
     UsageChart,
     format_usd,
@@ -166,46 +176,170 @@ class Section(QWidget):
     def reset_defaults(self) -> None: ...
 
 
-class ApiSection(Section):
-    title = "API"
-    icon = "key-round"
-    reset_hint = "Restore the defaults of the section shown (the API key is kept)"
-    _tested = Signal(object)  # (ok, message, models) from the test thread
-    _balance_ready = Signal(object)  # (key, Balance | None, error message | None)
+class _ProviderPage(QWidget):
+    """One AI provider's own settings: its key, its model, Test Connection (and the balance,
+    for DeepSeek). Built by ApiSection; the shared rows sit below the page stack."""
 
-    def __init__(self, llm=None) -> None:
+    def __init__(self, prov: Provider, test, toggle_key, validate, refresh_balance) -> None:
         super().__init__()
-        self._llm = llm
-        self._original_key = ""
-        self._base_url = DEEPSEEK_BASE_URL
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        grid = form_grid()
-
+        self.provider = prov
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 4, 0, 0)
+        grid.setColumnStretch(1, 1)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key_edit.setPlaceholderText("sk-…")
+        self.key_edit.setPlaceholderText(prov.key_hint)
+        self.key_edit.textChanged.connect(validate)
         self.show_key = QPushButton()
         self.show_key.setCheckable(True)
         self.show_key.setObjectName("iconToggle")
         self.show_key.setIcon(icons.icon("eye", "muted"))
         self.show_key.setToolTip("Show the key")
-        self.show_key.toggled.connect(self._toggle_key_visible)
+        self.show_key.toggled.connect(lambda on: toggle_key(self, on))
         key_row = QHBoxLayout()
         key_row.addWidget(self.key_edit, 1)
         key_row.addWidget(self.show_key)
-
+        self.key_problem = QLabel()
+        self.key_problem.setStyleSheet(f"color: {STATUS_COLORS[Status.ERROR]}")
+        self.key_problem.setWordWrap(True)
+        self.key_problem.hide()
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
+        self.test_btn = QPushButton("Test Connection")
+        self.test_btn.clicked.connect(lambda: test(self))
+        self.result = QLabel()
+        self.result.setWordWrap(True)
+        test_row = QHBoxLayout()
+        test_row.addWidget(self.test_btn)
+        test_row.addWidget(self.result, 1)
+        grid.addWidget(QLabel("API key"), 0, 0)
+        grid.addLayout(key_row, 0, 1)
+        grid.addWidget(self.key_problem, 1, 1)
+        grid.addWidget(QLabel("Model"), 2, 0)
+        grid.addWidget(self.model_combo, 2, 1)
+        self.balance_lbl = self.balance_btn = None
+        if prov.has_balance:
+            self.balance_lbl = QLabel("—")
+            self.balance_lbl.setTextFormat(Qt.TextFormat.RichText)
+            self.balance_lbl.setOpenExternalLinks(True)
+            self.balance_lbl.setWordWrap(True)
+            self.balance_btn = QPushButton()
+            self.balance_btn.setIcon(icons.icon("refresh-cw", "muted"))
+            self.balance_btn.setToolTip("Check the balance again")
+            self.balance_btn.clicked.connect(lambda: refresh_balance())
+            balance_row = QHBoxLayout()
+            balance_row.addWidget(self.balance_lbl, 1)
+            balance_row.addWidget(self.balance_btn)
+            grid.addWidget(QLabel("Balance"), 3, 0)
+            grid.addLayout(balance_row, 3, 1)
+        else:
+            host = prov.console_url.split("//", 1)[-1]
+            billing = QLabel(f"Usage and billing: <a href='{prov.console_url}' "
+                             f"style='color:{COLORS['accent']}'>{host}</a>")
+            billing.setTextFormat(Qt.TextFormat.RichText)
+            billing.setOpenExternalLinks(True)
+            billing.setObjectName("muted")
+            billing.setWordWrap(True)
+            grid.addWidget(QLabel("Billing"), 3, 0)
+            grid.addWidget(billing, 3, 1)
+        grid.addLayout(test_row, 4, 0, 1, 2)
+        grid.setRowStretch(5, 1)
+
+    def set_models(self, models: list[str], selected: str) -> None:
+        names = list(dict.fromkeys([*models, *self.provider.known_models, selected]))
+        self.model_combo.clear()
+        self.model_combo.addItems(names)
+        self.model_combo.setCurrentText(selected)
+
+    def model(self) -> str:
+        return self.model_combo.currentText().strip() or self.provider.default_model
+
+
+class ApiSection(Section):
+    """A fixed list of AI providers (DeepSeek, Claude, Gemini); the current one writes the
+    answers and the summaries. Select a provider to see its key and model; "Set as current"
+    (or double-click) chooses it. Keys go to Credential Manager on Save/Apply."""
+
+    title = "API"
+    icon = "key-round"
+    reset_hint = "Restore the defaults of this page (DeepSeek current; the API keys are kept)"
+    LIST_WIDTH = 150
+    _tested = Signal(object)  # (provider id, ok, message, models) from the test thread
+    _balance_ready = Signal(object)  # (key, Balance | None, error message | None)
+
+    def __init__(self, llm=None) -> None:
+        super().__init__()
+        self._llm = llm
+        self._ids = list(PROVIDERS)
+        self._current = DEFAULT_LLM_PROVIDER
+        self._original_keys: dict[str, str] = {}
+        self._base_url = DEEPSEEK_BASE_URL
+        self._balance_key: str | None = None  # the key whose balance is shown (None: not yet)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        hint = QLabel("Choose the AI that writes the suggested answers and the interview "
+                      "summaries. Only transcript text is sent, and only to the current one.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        self.provider_list = QListWidget()
+        self.provider_list.setObjectName("promptList")
+        self.provider_list.setFixedWidth(self.LIST_WIDTH)
+        self.provider_list.setIconSize(QSize(14, 14))
+        self.provider_list.currentRowChanged.connect(self._show_selected)
+        self.provider_list.itemDoubleClicked.connect(self._on_double_click)
+        body.addWidget(self.provider_list)
+
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.name_lbl = QLabel()
+        self.name_lbl.setObjectName("panelTitle")
+        self.name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.current_badge = current_badge("This provider writes the answers and summaries")
+        self.current_btn = QPushButton(icons.icon("check"), "Set as current")
+        self.current_btn.setToolTip("Answer with this provider (double-clicking it in the "
+                                    "list does the same)")
+        self.current_btn.setMinimumHeight(30)
+        self.current_btn.clicked.connect(self.set_selected_current)
+        top.addWidget(self.name_lbl, 1)
+        top.addWidget(self.current_badge)
+        top.addWidget(self.current_btn)
+        right.addLayout(top)
+        self.desc = QLabel()
+        self.desc.setObjectName("muted")
+        self.desc.setWordWrap(True)
+        right.addWidget(self.desc)
+        self.pages: dict[str, _ProviderPage] = {}
+        self.provider_pages = QStackedWidget()
+        for pid in self._ids:
+            page = _ProviderPage(PROVIDERS[pid], self._test, self._toggle_key_visible,
+                                 self._validate, self.refresh_balance)
+            self.pages[pid] = page
+            self.provider_pages.addWidget(page)
+        right.addWidget(self.provider_pages)
+        right.addStretch(1)
+        body.addLayout(right, 1)
+        lay.addLayout(body)
+
+        grid = form_grid()
         self.context_min = QSpinBox()
         self.context_min.setRange(1, 60)
         self.context_min.setSuffix(" min")
         self.context_min.setToolTip("How much of the recent transcript is sent with each "
                                     "request. More context costs more tokens.")
         self.thinking = QCheckBox("Think before answering")
-        self.thinking.setToolTip("The model reasons first (low effort), then answers. The "
-                                 "reasoning is not shown, but it is billed and delays the "
-                                 "first words.")
+        self.thinking.setToolTip(
+            "The model reasons more before it answers. The reasoning is not shown, but it is "
+            "billed and delays the first words. Claude and Gemini always reason a little; "
+            "this raises how much.")
         thinking_hint = QLabel("Slower and costs more; off is best during a live interview.")
         thinking_hint.setObjectName("muted")
         thinking_hint.setWordWrap(True)
@@ -213,7 +347,6 @@ class ApiSection(Section):
         thinking_box.setSpacing(2)
         thinking_box.addWidget(self.thinking)
         thinking_box.addWidget(thinking_hint)
-
         self.temperature = QDoubleSpinBox()
         self.temperature.setRange(0.0, 2.0)
         self.temperature.setSingleStep(0.1)
@@ -227,104 +360,192 @@ class ApiSection(Section):
         temperature_row.addSpacing(8)
         temperature_row.addWidget(self.temperature_hint, 1)
         self.thinking.toggled.connect(self._update_temperature_enabled)
-
-        grid.addWidget(QLabel("API key"), 0, 0)
-        grid.addLayout(key_row, 0, 1)
-        grid.addWidget(QLabel("Model"), 1, 0)
-        grid.addWidget(self.model_combo, 1, 1)
-        grid.addWidget(QLabel("Thinking"), 2, 0, Qt.AlignmentFlag.AlignTop)
-        grid.addLayout(thinking_box, 2, 1)
-        grid.addWidget(QLabel("Temperature"), 3, 0)
-        grid.addLayout(temperature_row, 3, 1)
-        self.balance_lbl = QLabel("—")
-        self.balance_lbl.setTextFormat(Qt.TextFormat.RichText)
-        self.balance_lbl.setOpenExternalLinks(True)
-        self.balance_lbl.setWordWrap(True)
-        self.balance_btn = QPushButton()
-        self.balance_btn.setIcon(icons.icon("refresh-cw", "muted"))
-        self.balance_btn.setToolTip("Check the balance again")
-        self.balance_btn.clicked.connect(lambda: self.refresh_balance())
-        balance_row = QHBoxLayout()
-        balance_row.addWidget(self.balance_lbl, 1)
-        balance_row.addWidget(self.balance_btn)
-        grid.addWidget(QLabel("Transcript sent"), 4, 0)
-        grid.addWidget(self.context_min, 4, 1)
-        grid.addWidget(QLabel("Balance"), 5, 0)
-        grid.addLayout(balance_row, 5, 1)
+        grid.addWidget(QLabel("Transcript sent"), 0, 0)
+        grid.addWidget(self.context_min, 0, 1, Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(QLabel("Thinking"), 1, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addLayout(thinking_box, 1, 1)
+        grid.addWidget(QLabel("Temperature"), 2, 0)
+        grid.addLayout(temperature_row, 2, 1)
         lay.addLayout(grid)
-
-        row = QHBoxLayout()
-        self.test_btn = QPushButton("Test Connection")
-        self.test_btn.clicked.connect(self._test)
-        self.result = QLabel()
-        self.result.setWordWrap(True)
-        row.addWidget(self.test_btn)
-        row.addWidget(self.result, 1)
-        lay.addLayout(row)
-        hint = QLabel("The key is stored in Windows Credential Manager, never in settings "
-                      "files or logs. Answers need credit on your DeepSeek account.")
-        hint.setObjectName("muted")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
+        note = QLabel("Keys are stored in Windows Credential Manager, never in settings files "
+                      "or logs. Answers need credit on the provider's account.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
         self._tested.connect(self._show_result)
         self._balance_ready.connect(self._show_balance)
 
-    def _toggle_key_visible(self, on: bool) -> None:
-        self.key_edit.setEchoMode(QLineEdit.EchoMode.Normal if on
-                                  else QLineEdit.EchoMode.Password)
-        self.show_key.setIcon(icons.icon("eye-off" if on else "eye", "muted"))
-        self.show_key.setToolTip("Hide the key" if on else "Show the key")
+    # --- widgets of the selected provider (the page shown) ---------------------------------
+    @property
+    def page(self) -> _ProviderPage:
+        return self.pages[self.selected_provider() or self._current]
 
-    def _update_temperature_enabled(self) -> None:
-        on = not self.thinking.isChecked()
-        self.temperature.setEnabled(on)
-        self.temperature_hint.setEnabled(on)
-        tip = ("" if on else "DeepSeek ignores temperature while thinking is on.")
-        self.temperature.setToolTip(tip or "How varied the answers are (DeepSeek's default "
-                                           "is 1.0).")
-        self.temperature_hint.setToolTip(tip)
+    @property
+    def key_edit(self) -> QLineEdit:
+        return self.page.key_edit
 
+    @property
+    def show_key(self) -> QPushButton:
+        return self.page.show_key
+
+    @property
+    def model_combo(self) -> QComboBox:
+        return self.page.model_combo
+
+    @property
+    def test_btn(self) -> QPushButton:
+        return self.page.test_btn
+
+    @property
+    def result(self) -> QLabel:
+        return self.page.result
+
+    @property
+    def balance_lbl(self) -> QLabel:
+        return self.pages[LLM_DEEPSEEK].balance_lbl
+
+    @property
+    def balance_btn(self) -> QPushButton:
+        return self.pages[LLM_DEEPSEEK].balance_btn
+
+    # --- Section API -------------------------------------------------------------------------
     def load(self, settings: Settings) -> None:
-        self._original_key = secrets.get_api_key() or ""
-        self.key_edit.setText(self._original_key)
-        self._base_url = settings.llm.base_url
-        self._set_models([settings.llm.model], settings.llm.model)
-        self.context_min.setValue(settings.llm.context_minutes)
-        self.thinking.setChecked(settings.llm.thinking)
-        self.temperature.setValue(settings.llm.temperature)
-        self._update_temperature_enabled()
-        self.refresh_balance()
+        llm = settings.llm
+        self._current = llm.provider if llm.provider in self._ids else DEFAULT_LLM_PROVIDER
+        self._base_url = llm.base_url
+        for pid, page in self.pages.items():
+            self._original_keys[pid] = secrets.get_llm_key(pid) or ""
+            page.key_edit.setText(self._original_keys[pid])
+            page.set_models([], llm_model(llm, pid))
+            page.result.setText("")
+        self.context_min.setValue(llm.context_minutes)
+        self.thinking.setChecked(llm.thinking)
+        self.temperature.setValue(llm.temperature)
+        self._balance_key = None  # checked again when the DeepSeek page is next shown
+        self._refresh(self._ids.index(self._current))
 
     def apply(self, settings: Settings) -> None:
-        settings.llm.model = self.model_combo.currentText().strip() or DEFAULT_LLM_MODEL
-        settings.llm.context_minutes = self.context_min.value()
-        settings.llm.thinking = self.thinking.isChecked()
-        settings.llm.temperature = round(self.temperature.value(), 1)
-        key = self.key_edit.text().strip()
-        if key != self._original_key:
-            secrets.set_api_key(key)  # empty = remove
-            self._original_key = key
+        llm = settings.llm
+        llm.provider = self._current
+        llm.model = self.pages[LLM_DEEPSEEK].model()
+        llm.claude_model = self.pages[LLM_CLAUDE].model()
+        llm.gemini_model = self.pages[LLM_GEMINI].model()
+        llm.context_minutes = self.context_min.value()
+        llm.thinking = self.thinking.isChecked()
+        llm.temperature = round(self.temperature.value(), 1)
+        for pid, page in self.pages.items():
+            key = page.key_edit.text().strip()
+            if key != self._original_keys.get(pid, ""):
+                secrets.set_llm_key(pid, key)  # empty = remove
+                self._original_keys[pid] = key
 
-    def reset_defaults(self) -> None:  # the key is deliberately kept
-        self._set_models([], DEFAULT_LLM_MODEL)
+    def reset_defaults(self) -> None:  # the keys are deliberately kept
         defaults = LlmSettings()
+        self._current = defaults.provider
+        for pid, page in self.pages.items():
+            page.set_models([], llm_model(defaults, pid))
         self.context_min.setValue(defaults.context_minutes)
         self.thinking.setChecked(defaults.thinking)
         self.temperature.setValue(defaults.temperature)
+        self._refresh(self._ids.index(self._current))
 
-    def _set_models(self, models: list[str], selected: str) -> None:
-        names = list(dict.fromkeys([*models, *KNOWN_LLM_MODELS, selected]))
-        self.model_combo.clear()
-        self.model_combo.addItems(names)
-        self.model_combo.setCurrentText(selected)
+    # --- the provider list -------------------------------------------------------------------
+    @property
+    def current_provider(self) -> str:
+        return self._current
 
-    # --- balance ----------------------------------------------------------------------------
+    def selected_provider(self) -> str | None:
+        row = self.provider_list.currentRow()
+        return self._ids[row] if 0 <= row < len(self._ids) else None
+
+    def _refresh(self, select: int) -> None:
+        self.provider_list.blockSignals(True)
+        self.provider_list.clear()
+        for pid in self._ids:
+            name = PROVIDERS[pid].label
+            current = pid == self._current
+            self.provider_list.addItem(choice_item(
+                name, current, name + ("\nCurrent: writes the answers and summaries" if current
+                                       else "\nDouble-click to make it current")))
+        self.provider_list.blockSignals(False)
+        self.provider_list.setCurrentRow(select)
+        self._show_selected(select)
+        self._validate()
+        self._update_temperature_enabled()
+
+    def _show_selected(self, row: int) -> None:
+        if not 0 <= row < len(self._ids):
+            return
+        pid = self._ids[row]
+        prov = PROVIDERS[pid]
+        self.name_lbl.setText(prov.label)
+        self.desc.setText(prov.description)
+        self.provider_pages.setCurrentIndex(row)
+        current = pid == self._current
+        self.current_badge.setVisible(current)
+        self.current_btn.setVisible(not current)
+        if prov.has_balance and self._balance_key is None:
+            self.refresh_balance()  # only once DeepSeek is looked at
+
+    def _on_double_click(self, item: QListWidgetItem) -> None:
+        self.provider_list.setCurrentItem(item)
+        self.set_selected_current()
+
+    def set_selected_current(self) -> None:
+        pid = self.selected_provider()
+        if pid is not None:
+            self._current = pid
+            self._refresh(self._ids.index(pid))
+
+    def _validate(self) -> None:
+        """The current provider needs a key."""
+        bad = False
+        for pid, page in self.pages.items():
+            missing = pid == self._current and not page.key_edit.text().strip()
+            page.key_problem.setText(
+                f"Add your {PROVIDERS[pid].label} API key, or make another provider current."
+                if missing else "")
+            page.key_problem.setVisible(missing)
+            bad = bad or missing
+        self.problems_changed.emit(bad)
+
+    def has_problems(self) -> bool:
+        return any(page.key_problem.text() for page in self.pages.values())
+
+    def _update_temperature_enabled(self) -> None:
+        prov = PROVIDERS[self._current]
+        if not prov.takes_temperature:
+            tip = f"{prov.label} doesn't take a temperature; it is not sent."
+        elif self._current == LLM_DEEPSEEK and self.thinking.isChecked():
+            tip = "DeepSeek ignores temperature while thinking is on."
+        else:
+            tip = ""
+        on = not tip
+        self.temperature.setEnabled(on)
+        self.temperature_hint.setEnabled(on)
+        self.temperature.setToolTip(tip or "How varied the answers are (1.0 is the usual "
+                                           "default).")
+        self.temperature_hint.setToolTip(tip)
+
+    @staticmethod
+    def _toggle_key_visible(page: _ProviderPage, on: bool) -> None:
+        page.key_edit.setEchoMode(QLineEdit.EchoMode.Normal if on
+                                  else QLineEdit.EchoMode.Password)
+        page.show_key.setIcon(icons.icon("eye-off" if on else "eye", "muted"))
+        page.show_key.setToolTip("Hide the key" if on else "Show the key")
+
+    # --- clients -----------------------------------------------------------------------------
     def _client_factory(self):
-        return self._llm._factory if self._llm is not None else DeepSeekClient
+        return self._llm.factory if self._llm is not None else make_client
 
+    def _endpoint(self, pid: str, key: str) -> Endpoint:
+        return Endpoint(pid, key, self._base_url if pid == LLM_DEEPSEEK else "")
+
+    # --- DeepSeek balance --------------------------------------------------------------------
     def refresh_balance(self, key: str | None = None) -> None:
-        """Check the balance in the background: the stored key, or the one being tested."""
-        key = (key if key is not None else self._original_key).strip()
+        """Check DeepSeek's balance in the background: the stored key, or the one tested."""
+        key = (key if key is not None else self._original_keys.get(LLM_DEEPSEEK, "")).strip()
+        self._balance_key = key
         if not key:
             self._show_balance(("", None, "Add an API key to see the balance."))
             return
@@ -332,11 +553,11 @@ class ApiSection(Section):
         self.balance_lbl.setStyleSheet(f"color: {COLORS['muted']}")
         self.balance_lbl.setText("checking…")
         self.balance_lbl.setToolTip("")
-        factory, base_url = self._client_factory(), self._base_url
+        factory, ep = self._client_factory(), self._endpoint(LLM_DEEPSEEK, key)
 
         def run() -> None:
             try:
-                outcome = (key, factory(key, base_url).balance(), None)
+                outcome = (key, factory(ep).balance(), None)
             except LlmError as e:
                 outcome = (key, None, e.message)
             except Exception as e:  # noqa: BLE001
@@ -353,7 +574,9 @@ class ApiSection(Section):
             pass
 
     def _show_balance(self, outcome) -> None:
-        _key, bal, error = outcome
+        key, bal, error = outcome
+        if key != self._balance_key:
+            return  # an older check finished after a newer one started
         self.balance_btn.setEnabled(True)
         if bal is None:
             self.balance_lbl.setStyleSheet(f"color: {COLORS['muted']}")
@@ -371,54 +594,59 @@ class ApiSection(Section):
             self.balance_lbl.setToolTip("Answers fail until you add credit on your DeepSeek "
                                         "account.")
 
-    def _test(self) -> None:
-        key = self.key_edit.text().strip()
+    # --- Test Connection ---------------------------------------------------------------------
+    def _test(self, page: _ProviderPage | None = None) -> None:
+        page = page or self.page
+        pid = page.provider.id
+        key = page.key_edit.text().strip()
         if not key:
-            self._show_result((False, "Enter an API key first.", []))
+            self._show_result((pid, False, "Enter an API key first.", []))
             return
-        self.test_btn.setEnabled(False)
-        self.result.setStyleSheet(f"color: {COLORS['muted']}")
-        self.result.setText("Testing…")
-        factory = self._client_factory()
-        base_url = self._base_url
-        self.balance_btn.setEnabled(False)
+        page.test_btn.setEnabled(False)
+        page.result.setStyleSheet(f"color: {COLORS['muted']}")
+        page.result.setText("Testing…")
+        factory, ep = self._client_factory(), self._endpoint(pid, key)
+        if page.provider.has_balance:
+            self._balance_key = key
+            self.balance_btn.setEnabled(False)
 
         def run() -> None:
             bal = None
             try:
-                client = factory(key, base_url)
+                client = factory(ep)
                 models = client.list_models()
                 bal = client.balance()
             except LlmError as e:
-                outcome = (False, e.message, [])
+                outcome = (pid, False, e.message, [])
             except Exception as e:  # noqa: BLE001
-                outcome = (False, f"Test failed: {type(e).__name__}", [])
+                outcome = (pid, False, f"Test failed: {type(e).__name__}", [])
             else:
                 msg = f"✓ Connected · {len(models)} models"
                 if bal is not None:
                     msg += f" · balance {bal.text}"
                     if not bal.available:
                         msg += ". The balance is empty: answers will fail until you add credit."
-                outcome = (True, msg, models) if bal is None or bal.available else (
-                    None, msg, models)
+                outcome = (pid, True if bal is None or bal.available else None, msg, models)
+            log.info("llm: %s key test %s", pid, "ok" if outcome[1] else "failed")
             try:
                 self._tested.emit(outcome)
             except RuntimeError:  # panel closed meanwhile
                 return
-            self._emit_balance((key, bal, None if outcome[0] is not False else outcome[1]))
+            if page.provider.has_balance:
+                self._emit_balance((key, bal, None if outcome[1] is not False else outcome[2]))
 
         threading.Thread(target=run, name="llm-test", daemon=True).start()
 
     def _show_result(self, outcome) -> None:
-        ok, msg, models = outcome
-        self.test_btn.setEnabled(True)
+        pid, ok, msg, models = outcome
+        page = self.pages[pid]
+        page.test_btn.setEnabled(True)
         color = {True: STATUS_COLORS[Status.LISTENING], None: STATUS_COLORS[Status.PAUSED],
                  False: STATUS_COLORS[Status.ERROR]}[ok]
-        self.result.setStyleSheet(f"color: {color}")
-        self.result.setText(msg if ok is not False else f"✗ {msg}")
+        page.result.setStyleSheet(f"color: {color}")
+        page.result.setText(msg if ok is not False else f"✗ {msg}")
         if models:
-            self._set_models(models, self.model_combo.currentText().strip()
-                             or DEFAULT_LLM_MODEL)
+            page.set_models(models, page.model())
 
 
 class PromptSection(Section):
@@ -441,7 +669,7 @@ class PromptSection(Section):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
-        hint = QLabel("Instructions sent to DeepSeek with every request, before the transcript. "
+        hint = QLabel("Instructions sent to the AI with every request, before the transcript. "
                       "Keep one per role or company (your background, projects, résumé "
                       "highlights) and choose which one is current.")
         hint.setObjectName("muted")
@@ -1349,8 +1577,8 @@ class TranscriptionSection(Section):
 class UsageSection(Section):
     """Read-only: estimated cost per day for the last 30 days, one service at a time.
 
-    The list on the left picks the service (DeepSeek answers or Deepgram transcription); the
-    right side shows its totals and its chart. The line above the list adds both up.
+    The list on the left picks the service (an AI provider, or Deepgram transcription); the
+    right side shows its totals and its chart. The line above the list adds them all up.
     """
 
     title = "Usage"
@@ -1362,6 +1590,12 @@ class UsageSection(Section):
         DEEPSEEK: "Estimated from DeepSeek's list prices, with the off-peak discount (Chinese "
                   "holidays are not detected). Answers stopped before the end report no "
                   "usage, so they aren't counted. Your exact bill is on platform.deepseek.com.",
+        CLAUDE: "Estimated from Anthropic's list prices per model, including prompt-cache "
+                "writes and reads. Answers stopped before the end report no usage, so they "
+                "aren't counted. Your exact bill is on platform.claude.com.",
+        GEMINI: "Estimated from Google's paid-tier prices; on the free tier these requests "
+                "cost nothing, so this can overstate. Answers stopped before the end aren't "
+                "counted. Your exact bill is in Google AI Studio.",
         DEEPGRAM: "Estimated from Deepgram's pay-as-you-go price per minute of audio sent "
                   "({price}/min for nova-3, also used for nova-2), billed per second. Your "
                   "exact bill is on console.deepgram.com.",
@@ -1384,7 +1618,7 @@ class UsageSection(Section):
         self.service_list.setObjectName("promptList")
         self.service_list.setFixedWidth(self.LIST_WIDTH)
         self.service_list.setIconSize(QSize(12, 12))
-        for name, color, _hover, _what in SERIES:
+        for _id, name, color, _hover, _what in SERIES:
             swatch = QPixmap(12, 12)  # the series color, as on its chart
             swatch.fill(QColor(color))
             icon = QIcon(swatch)
@@ -1419,14 +1653,14 @@ class UsageSection(Section):
         right.addWidget(self.note)
         body.addLayout(right, 1)
         lay.addLayout(body, 1)
-        self.service_list.setCurrentRow(DEEPSEEK)
+        self.service_list.setCurrentRow(0)
 
     def load(self, settings: Settings) -> None:
         self.refresh()
 
     @property
-    def service(self) -> int:
-        return max(0, self.service_list.currentRow())
+    def service(self) -> str:
+        return SERIES[max(0, self.service_list.currentRow())][0]
 
     def refresh(self, today=None) -> None:
         usage = self._usage or UsageLog(paths.usage_file())
@@ -1435,18 +1669,18 @@ class UsageSection(Section):
         first = usage.first_day()
         self._totals = (total, today_usage, f"{first.day} {first:%b %Y}" if first else "today")
         self.overall_lbl.setText(
-            f"<b>{format_usd(total.total_cost)}</b> in the last {self.DAYS} days for both "
+            f"<b>{format_usd(total.total_cost)}</b> in the last {self.DAYS} days for all "
             f"services · today {format_usd(today_usage.total_cost)}")
-        for series in (DEEPSEEK, DEEPGRAM):
-            self.service_list.item(series).setToolTip(
+        for row, (series, *_rest) in enumerate(SERIES):
+            self.service_list.item(row).setToolTip(
                 f"{format_usd(series_cost(total, series))} in the last {self.DAYS} days")
-        self._show_service(self.service)
+        self._show_service(self.service_list.currentRow())
 
-    def _show_service(self, series: int) -> None:
-        if not 0 <= series < len(SERIES) or not self._totals:
+    def _show_service(self, row: int) -> None:
+        if not 0 <= row < len(SERIES) or not self._totals:
             return
         total, today_usage, since = self._totals
-        name, _color, _hover, what = SERIES[series]
+        series, name, _color, _hover, what = SERIES[row]
         self.chart.set_series(series)
         self.name_lbl.setText(f"{name} {what}")
         self.today_lbl.setText(f"Today {format_usd(series_cost(today_usage, series))}")
@@ -1660,8 +1894,8 @@ class AboutSection(Section):
         lay.addWidget(QLabel(f"{APP_DISPLAY_NAME} {__version__}"))
         note = QLabel("Audio is never saved. With the Local engine it is transcribed on this "
                       "PC; with Deepgram, each sentence's audio is sent to Deepgram to be "
-                      "transcribed. Only transcript text is sent to DeepSeek, and only when "
-                      "you ask for a suggestion.")
+                      "transcribed. Only transcript text is sent to the AI provider you chose "
+                      "(Settings → API), and only when you ask for an answer or a summary.")
         note.setObjectName("muted")
         note.setWordWrap(True)
         lay.addWidget(note)

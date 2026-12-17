@@ -8,6 +8,20 @@ APP_DISPLAY_NAME = "Interview Assistant"
 KEYRING_SERVICE = "InterviewAssistant"
 KEYRING_API_KEY_USER = "deepseek_api_key"
 KEYRING_DEEPGRAM_KEY_USER = "deepgram_api_key"
+KEYRING_CLAUDE_KEY_USER = "anthropic_api_key"
+KEYRING_GEMINI_KEY_USER = "gemini_api_key"
+
+# AI providers for answers and summaries: a fixed set (Settings → API), one of them current.
+LLM_DEEPSEEK = "deepseek"
+LLM_CLAUDE = "claude"
+LLM_GEMINI = "gemini"
+LLM_PROVIDERS = (LLM_DEEPSEEK, LLM_CLAUDE, LLM_GEMINI)
+DEFAULT_LLM_PROVIDER = LLM_DEEPSEEK
+CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
+GEMINI_MODELS = ("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon",
+                 "gemini-3.5-flash-lite")
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_LLM_MODEL = "deepseek-flash"

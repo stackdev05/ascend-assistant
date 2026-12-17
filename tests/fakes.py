@@ -305,11 +305,13 @@ class FakeSdk:
 
 
 def fake_client_factory(sdk: FakeSdk, created: list | None = None):
+    """An LlmWorker client factory: every endpoint gets a DeepSeekClient on the fake SDK."""
+    from interview_assistant.config.defaults import DEEPSEEK_BASE_URL
     from interview_assistant.llm.deepseek import DeepSeekClient
 
-    def factory(api_key, base_url):
+    def factory(ep):
         if created is not None:
-            created.append(api_key)
-        return DeepSeekClient(api_key, base_url, sdk_client=sdk)
+            created.append(ep.key)
+        return DeepSeekClient(ep.key, ep.base_url or DEEPSEEK_BASE_URL, sdk_client=sdk)
 
     return factory

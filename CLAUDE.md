@@ -2,9 +2,9 @@
 
 A Windows desktop app (Python 3.12, PySide6). It captures the microphone and the call audio
 (WASAPI loopback) and transcribes both, either locally with Faster-Whisper (the default) or
-with Deepgram in the cloud. It streams a suggested answer from DeepSeek when the user presses
-a hotkey. It ships as a one-folder PyInstaller exe.
-Windows only.
+with Deepgram in the cloud. It streams a suggested answer from the current AI provider
+(DeepSeek, Claude or Gemini) when the user presses a hotkey. It ships as a one-folder
+PyInstaller exe. Windows only.
 
 ## Commands
 
@@ -49,17 +49,25 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
   - `filters.py`: drops Whisper hallucinations, repeated lines and echo.
   - `model_manager.py`: download, load and warm-up.
 - `llm/`
-  - `deepseek.py`: the OpenAI SDK pointed at DeepSeek. It handles streaming, usage, thinking
-    and error mapping.
-  - `worker.py`: runs one streaming request at a time.
+  - `providers.py`: the provider registry (`PROVIDERS`, `Endpoint`, `make_client`). One
+    provider is current (`llm.provider`); it writes both answers and summaries.
+  - `errors.py`: `ErrorKind`, `LlmError` and the messages, named by provider.
+  - `deepseek.py`: `OpenAiStyleClient` (the shared streaming loop over the OpenAI SDK) and
+    `DeepSeekClient`: usage, thinking, balance and error mapping.
+  - `claude.py`: the official `anthropic` SDK. System prompt as a cached top-level `system`,
+    effort instead of thinking on/off, no temperature, server-side refusal fallbacks on
+    Opus/Sonnet.
+  - `gemini.py`: Gemini's OpenAI-compatible endpoint (`reasoning_effort` minimal/low). A
+    "location is not supported" answer maps to `ErrorKind.REGION`.
+  - `worker.py`: runs one streaming request at a time; clients are cached per `Endpoint`.
   - `context.py`: builds the messages from the transcript.
   - `summary.py`: the summary at the top of a saved interview.
 - `core/`
   - `transcript.py`: the in-memory transcript, the single source of truth.
   - `hotkeys.py`: Win32 `RegisterHotKey` with no keyboard hook.
   - `health.py`: the status model.
-  - `usage.py`: daily cost log for DeepSeek (tokens) and Deepgram (seconds of audio), plus
-    the `PRICES` and `DEEPGRAM_PRICES` tables.
+  - `usage.py`: daily cost log per service (`usage.json` version 2: DeepSeek, Claude, Gemini
+    in tokens, Deepgram in seconds of audio), plus every price table.
   - `library.py`: the saved-interview index.
   - `export.py`: Markdown output.
   - `logging_setup.py`: redacts secrets.
@@ -88,9 +96,10 @@ Data lives in two places:
   utterance is sent to Deepgram over HTTPS. Local stays the default, and the UI states this
   wherever Deepgram is chosen.
 - API keys live only in Windows Credential Manager (keyring service `InterviewAssistant`,
-  through `config/secrets.py`): user `deepseek_api_key` for DeepSeek, `deepgram_api_key` for
-  Deepgram. They never go in settings, logs, tests, fixtures, docs or commits. The log
-  redaction covers `sk-…`, `Bearer …` and Deepgram's `Token …` header.
+  through `config/secrets.py`): users `deepseek_api_key`, `anthropic_api_key` (Claude),
+  `gemini_api_key` and `deepgram_api_key`. They never go in settings, logs, tests, fixtures,
+  docs or commits. The log redaction covers `sk-…` (DeepSeek and Claude), `AIza…` (Gemini),
+  `Bearer …` and Deepgram's `Token …` header.
 - Logs record events, status codes and counts only. They never contain transcript, answer,
   prompt, summary or balance text, or saved file names or paths.
 - `usage.json` and `interviews.json` hold counts, seconds, costs, dates and paths. They hold
@@ -135,8 +144,17 @@ widget from a worker thread.
   - send `reasoning_effort: "low"`;
   - add 16384 to `max_tokens`;
   - don't send `temperature`, because it has no effect while thinking.
-- Prices are in `core/usage.py`: `PRICES` (DeepSeek) and `DEEPGRAM_PRICES` (per minute of
-  audio). Update them when either service changes its prices.
+- Prices are in `core/usage.py`: `PRICES` (DeepSeek), `CLAUDE_PRICES`, `GEMINI_PRICES`
+  (dated entries) and `DEEPGRAM_PRICES` (per minute of audio). Update them when a service
+  changes its prices.
+
+### Claude and Gemini
+
+- Claude: never send `temperature` or `thinking`; the Thinking switch maps to
+  `output_config.effort` (`low` off, `medium` on), with headroom added to `max_tokens`.
+- Gemini: `reasoning_effort` is `minimal` with thinking off, `low` with it on.
+- The Temperature field is disabled for providers that don't take it
+  (`Provider.takes_temperature`).
 
 ### Tests
 
@@ -144,7 +162,10 @@ widget from a worker thread.
   in-memory keyring. Never use the real Credential Manager or the real data folders.
 - Global hotkeys in tests: use only **Ctrl+Alt+Shift+F13–F21**. The developer often has their
   own copy of the app running, which holds the default hotkeys.
-- LLM tests use `tests/fakes.py` (`FakeSdk`) or the local server in `tests/integration`.
+- LLM tests use `tests/fakes.py` (`FakeSdk`, `fake_client_factory(sdk)(Endpoint)`) or the
+  local server in `tests/integration`. Claude tests run the real SDK over
+  `anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(...))` serving SSE
+  (`tests/unit/test_providers.py`).
   Deepgram tests use `httpx2.MockTransport` or a fake client (`tests/unit/test_deepgram.py`).
   Tests never call a real API.
 - Monkeypatch `QMessageBox` and `QInputDialog` in tests. The `no_save_prompt` fixture answers

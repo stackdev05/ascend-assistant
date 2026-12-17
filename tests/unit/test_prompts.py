@@ -214,7 +214,7 @@ def test_reset_button_explains_what_it_does_on_each_page(qtbot):
     panel.show_section("Prompts")
     assert "other prompts are kept" in panel.reset_btn.toolTip()
     panel.show_section("API")
-    assert "API key is kept" in panel.reset_btn.toolTip()
+    assert "API keys are kept" in panel.reset_btn.toolTip()
     panel.show_section("Usage")
     assert not panel.reset_btn.isEnabled()
 

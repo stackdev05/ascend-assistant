@@ -15,7 +15,8 @@ dependencies = [
     "soxr>=0.4",
     "numpy>=1.26,<3",
     "onnxruntime>=1.18",
-    "openai>=1.40",
+    "openai>=1.40",  # DeepSeek, and Gemini through its OpenAI-compatible endpoint
+    "anthropic>=2.22",  # Claude
     "keyring>=25",
     "httpx2>=2.18",  # Deepgram requests (also used by the OpenAI SDK)
 ]

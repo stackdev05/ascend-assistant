@@ -15,11 +15,13 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
-from .deepseek import DeepSeekClient, ErrorKind, LlmError, map_error
+from .deepseek import map_error
+from .errors import ErrorKind, LlmError
+from .providers import Endpoint, make_client, provider
 
 log = logging.getLogger(__name__)
 
-ClientFactory = Callable[[str, str], DeepSeekClient]  # (api key, base url) -> client
+ClientFactory = Callable[[Endpoint], object]  # endpoint -> client with stream_chat()
 
 
 @dataclass(frozen=True)
@@ -35,28 +37,31 @@ class LlmWorker(QObject):
     delta = Signal(int, str)  # generation, text
     finished = Signal(int, str)  # generation, full answer
     failed = Signal(int, object)  # generation, LlmError
-    usage = Signal(str, object)  # model, usage dict (token counts only), once per response
+    usage = Signal(str, str, object)  # provider, model, usage dict (counts only), per response
 
     def __init__(self, client_factory: ClientFactory | None = None,
                  parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._factory = client_factory or DeepSeekClient
-        self._clients: dict[tuple[str, str], DeepSeekClient] = {}
+        self._factory = client_factory or make_client
+        self._clients: dict[Endpoint, object] = {}
         self._lock = threading.Lock()
         self._gen = 0
         self._cancel: threading.Event | None = None
         self._thread: threading.Thread | None = None
 
-    def client_for(self, api_key: str, base_url: str) -> DeepSeekClient:
-        """Reused per key+URL so the HTTPS connection stays warm between requests."""
-        with self._lock:
-            k = (api_key, base_url)
-            if k not in self._clients:
-                self._clients.clear()  # a changed key: drop the old client
-                self._clients[k] = self._factory(api_key, base_url)
-            return self._clients[k]
+    @property
+    def factory(self) -> ClientFactory:
+        return self._factory
 
-    def request(self, api_key: str, base_url: str, req: AnswerRequest) -> int:
+    def client_for(self, ep: Endpoint):
+        """Reused per endpoint so the HTTPS connection stays warm between requests."""
+        with self._lock:
+            if ep not in self._clients:
+                self._clients.clear()  # another provider or key: drop the old client
+                self._clients[ep] = self._factory(ep)
+            return self._clients[ep]
+
+    def request(self, ep: Endpoint, req: AnswerRequest) -> int:
         """Start streaming (cancelling any request in flight). Returns its generation."""
         cancel = threading.Event()
         with self._lock:
@@ -65,8 +70,7 @@ class LlmWorker(QObject):
             self._gen += 1
             gen = self._gen
             self._cancel = cancel
-        self._thread = threading.Thread(target=self._run, args=(gen, api_key, base_url, req,
-                                                                cancel),
+        self._thread = threading.Thread(target=self._run, args=(gen, ep, req, cancel),
                                         name=f"llm-{gen}", daemon=True)
         self._thread.start()
         return gen
@@ -86,24 +90,27 @@ class LlmWorker(QObject):
         with self._lock:
             return gen == self._gen
 
-    def _run(self, gen: int, api_key: str, base_url: str, req: AnswerRequest,
+    def _run(self, gen: int, ep: Endpoint, req: AnswerRequest,
              cancel: threading.Event) -> None:
         t0 = time.monotonic()
         first = None
         parts: list[str] = []
+        label = provider(ep.provider).label
         try:
-            client = self.client_for(api_key, base_url)
-            for text in client.stream_chat(req.messages, req.model, req.max_tokens,
-                                           req.temperature, cancel, thinking=req.thinking,
-                                           on_usage=lambda u: self.usage.emit(req.model, u)):
+            client = self.client_for(ep)
+            for text in client.stream_chat(
+                    req.messages, req.model, req.max_tokens, req.temperature, cancel,
+                    thinking=req.thinking,
+                    on_usage=lambda u: self.usage.emit(ep.provider, req.model, u)):
                 if first is None:
                     first = time.monotonic() - t0
                 parts.append(text)
                 if self._current(gen):
                     self.delta.emit(gen, text)
         except Exception as e:  # noqa: BLE001
-            err = map_error(e)
-            log.warning("llm: request %d failed: %s (HTTP %s)", gen, err.kind.value, err.status)
+            err = map_error(e, label)
+            log.warning("llm: %s request %d failed: %s (HTTP %s)", ep.provider, gen,
+                        err.kind.value, err.status)
             if self._current(gen) and not cancel.is_set():
                 self.failed.emit(gen, err)
             return
@@ -118,7 +125,7 @@ class LlmWorker(QObject):
         if not self._current(gen):
             return
         if not answer.strip():
-            self.failed.emit(gen, LlmError(ErrorKind.OTHER, "DeepSeek returned an empty "
+            self.failed.emit(gen, LlmError(ErrorKind.OTHER, f"{label} returned an empty "
                                                             "answer. Try Regenerate."))
             return
         self.finished.emit(gen, answer)

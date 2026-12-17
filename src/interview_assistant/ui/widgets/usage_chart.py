@@ -1,8 +1,9 @@
-"""Daily cost of one service (DeepSeek or Deepgram) for the last 30 days, drawn with QPainter.
+"""Daily cost of one paid service for the last 30 days, drawn with QPainter.
 
 The Usage page picks the service from a list; the chart shows that one series. Each service
-keeps its own fixed color (blue DeepSeek, orange Deepgram; the pair passes the dataviz
-palette checks on the dark surface), so a series looks the same wherever it appears. Bars are
+keeps its own fixed color (blue DeepSeek, yellow Claude, aqua Gemini, orange Deepgram; in that
+list order the neighbours pass the dataviz palette checks on the dark surface), so a series
+looks the same wherever it appears. Bars are
 at most 24 px wide with 4 px rounded tops and a square base; hairline solid gridlines at
 clean dollar values; axis text in text colors; hovering a bar shows that day's numbers.
 """
@@ -16,7 +17,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
-from ...core.usage import DayUsage
+from ...core.usage import AI_SERVICES, CLAUDE, DEEPGRAM, DEEPSEEK, GEMINI, DayUsage
 from ..theme import COLORS
 
 BAR_MAX_W = 24
@@ -26,10 +27,16 @@ LEFT_AXIS_W = 58
 BOTTOM_AXIS_H = 22
 TOP_PAD = 8
 GRID_COLOR = QColor(COLORS["border"])
-DEEPSEEK, DEEPGRAM = 0, 1
-# (name, color, hover color, what it measures), by series index
-SERIES = (("DeepSeek", "#4f8cff", "#7aa8ff", "answers"),
-          ("Deepgram", "#e76624", "#f08a55", "transcription"))
+# (service id, name, color, hover color, what it measures), in the Usage page's list order
+SERIES = ((DEEPSEEK, "DeepSeek", "#4f8cff", "#7aa8ff", "answers"),
+          (CLAUDE, "Claude", "#d28e05", "#e8a93a", "answers"),
+          (GEMINI, "Gemini", "#00a888", "#33c2a5", "answers"),
+          (DEEPGRAM, "Deepgram", "#e76624", "#f08a55", "transcription"))
+SERVICE_IDS = tuple(s[0] for s in SERIES)
+
+
+def series_info(service: str) -> tuple[str, str, str, str, str]:
+    return next((s for s in SERIES if s[0] == service), SERIES[0])
 
 
 def nice_ticks(max_value: float, count: int = 4) -> list[float]:
@@ -80,27 +87,27 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-def series_cost(usage: DayUsage, series: int) -> float:
-    return usage.dg_cost if series == DEEPGRAM else usage.cost
+def series_cost(usage: DayUsage, service: str) -> float:
+    return usage.get(service).cost
 
 
-def series_count(usage: DayUsage, series: int) -> int:
-    return usage.dg_requests if series == DEEPGRAM else usage.requests
+def series_count(usage: DayUsage, service: str) -> int:
+    return usage.get(service).requests
 
 
-def series_details(usage: DayUsage, series: int) -> str:
-    """What the cost paid for: answers and tokens, or audio and sentences."""
-    if series == DEEPGRAM:
-        return (f"{format_minutes(usage.dg_seconds)} of audio · "
-                f"{_plural(usage.dg_requests, 'sentence')}")
-    return f"{_plural(usage.requests, 'answer')} · {format_tokens(usage.tokens)}"
+def series_details(usage: DayUsage, service: str) -> str:
+    """What the cost paid for: requests and tokens, or audio and sentences."""
+    s = usage.get(service)
+    if service in AI_SERVICES:
+        return f"{_plural(s.requests, 'request')} · {format_tokens(s.tokens)}"
+    return f"{format_minutes(s.seconds)} of audio · {_plural(s.requests, 'sentence')}"
 
 
-def day_tooltip(day: date, usage: DayUsage, series: int = DEEPSEEK) -> str:
+def day_tooltip(day: date, usage: DayUsage, service: str = DEEPSEEK) -> str:
     when = f"{day:%a} {day.day} {day:%b}"
-    if not series_count(usage, series):
-        return f"{when}: no {SERIES[series][3]}"
-    return f"{when}: {format_usd(series_cost(usage, series))} · {series_details(usage, series)}"
+    if not series_count(usage, service):
+        return f"{when}: no {series_info(service)[4]}"
+    return f"{when}: {format_usd(series_cost(usage, service))} · {series_details(usage, service)}"
 
 
 class UsageChart(QWidget):
@@ -122,11 +129,11 @@ class UsageChart(QWidget):
         self.update()
 
     @property
-    def series(self) -> int:
+    def series(self) -> str:
         return self._series
 
-    def set_series(self, series: int) -> None:
-        self._series = series if series in (DEEPSEEK, DEEPGRAM) else DEEPSEEK
+    def set_series(self, service: str) -> None:
+        self._series = service if service in SERVICE_IDS else DEEPSEEK
         self._hover = -1
         self.update()
 
@@ -191,12 +198,12 @@ class UsageChart(QWidget):
 
         if not self.has_data:
             p.setPen(muted)
-            name, _color, _hover, what = SERIES[self._series]
+            _id, name, _color, _hover, what = series_info(self._series)
             p.drawText(plot, Qt.AlignmentFlag.AlignCenter, f"No {name} {what} recorded yet")
             return
 
         p.setPen(Qt.PenStyle.NoPen)
-        _name, color, hover, _what = SERIES[self._series]
+        _id, _name, color, hover, _what = series_info(self._series)
         for i, rect in enumerate(self.bar_rects()):
             if rect.height() <= 0:
                 continue

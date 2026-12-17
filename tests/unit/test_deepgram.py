@@ -551,8 +551,8 @@ def test_saving_deepgram_in_settings_switches_the_running_app(qtbot, qapp, tmp_p
         assert "Deepgram nova-3" in sec.state.text()
         now = time.monotonic()
         service._worker.submit(Utterance("mic", np.zeros(32000, np.float32), now - 2, now, now))
-        qtbot.waitUntil(lambda: app.usage.totals(1)[1].dg_requests == 1, timeout=3000)
-        today = app.usage.totals(1)[1]
-        assert today.dg_seconds == 2.0 and today.dg_cost == pytest.approx(2 / 60 * 0.0043)
+        qtbot.waitUntil(lambda: app.usage.totals(1)[1].get("deepgram").requests == 1, timeout=3000)
+        today = app.usage.totals(1)[1].get("deepgram")
+        assert today.seconds == 2.0 and today.cost == pytest.approx(2 / 60 * 0.0043)
     finally:
         service.stop()

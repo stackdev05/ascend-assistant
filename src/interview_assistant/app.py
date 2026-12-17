@@ -15,7 +15,7 @@ from .audio.capture import AudioCapture, SourceState
 from .config import paths, secrets
 from .config import settings as settings_mod
 from .config.defaults import APP_DISPLAY_NAME
-from .config.settings import Settings, engine_label
+from .config.settings import Settings, engine_label, llm_model
 from .core import export
 from .core.health import SOURCE_LABELS, HealthInputs, HealthMonitor
 from .core.hotkeys import HotkeyManager, describe
@@ -23,7 +23,8 @@ from .core.library import InterviewLibrary
 from .core.transcript import Segment, TranscriptStore
 from .core.usage import UsageLog
 from .llm.context import build_messages
-from .llm.deepseek import ErrorKind, LlmError
+from .llm.errors import ErrorKind, LlmError
+from .llm.providers import Endpoint, Provider, provider
 from .llm.summary import summary_request
 from .llm.worker import AnswerRequest, LlmWorker
 from .ui.main_window import MainWindow
@@ -61,8 +62,8 @@ class App(QObject):
         self._started = False
         self._closing = False
         self._last_tick_wall = time.time()
-        self._has_key = secrets.get_api_key() is not None
-        self.key_rejected = False  # DeepSeek answered 401/403 to the stored key
+        self._has_key = secrets.get_llm_key(settings.llm.provider) is not None
+        self.key_rejected = False  # the AI provider answered 401/403 to the stored key
         self._notice: tuple[str, float] = ("", 0.0)
         self._devices_in_use: dict[str, str] = {}
         self.transcript = TranscriptStore()
@@ -99,8 +100,8 @@ class App(QObject):
         self.llm.failed.connect(self._on_answer_failed)
         self._answer_gen = 0
         self._last_answer = ""
-        self._request_key: str | None = None
-        self._rejected_key: str | None = None
+        self._request_key: tuple[str, str] | None = None  # (provider, key) of the last answer
+        self._rejected_key: tuple[str, str] | None = None
         self._saved_signature: tuple | None = None  # the transcript as last saved
         # Summaries for saved interviews use their own worker, so they never cancel an answer.
         self.summary_llm = LlmWorker(client_factory=self.llm._factory, parent=self)
@@ -202,10 +203,10 @@ class App(QObject):
     def _request_answer(self, regenerate: bool) -> None:
         """Stream a suggestion for the latest question; replaces any answer in progress."""
         answer = self.window.answer
-        key = secrets.get_api_key()
-        if not key:
+        prov, ep = self._llm_endpoint()
+        if ep is None:
             self.llm.cancel()
-            answer.show_error("DeepSeek API key not set. Add it in Settings (⚙).")
+            answer.show_error(f"{prov.label} API key not set. Add it in Settings (⚙).")
             return
         segments = self.transcript.snapshot()
         if not segments:
@@ -218,12 +219,21 @@ class App(QObject):
         messages = build_messages(llm.system_prompt, segments, minutes=llm.context_minutes,
                                   max_chars=llm.max_context_chars, avoid=avoid)
         answer.begin()
-        self._request_key = key
+        self._request_key = (ep.provider, ep.key)
         self._answer_gen = self.llm.request(
-            key, llm.base_url, AnswerRequest(messages, llm.model, llm.max_tokens,
-                                             llm.temperature, llm.thinking))
-        log.info("llm: request %d (%s, %d transcript lines)", self._answer_gen,
-                 "regenerate" if regenerate else "suggest", len(segments))
+            ep, AnswerRequest(messages, llm_model(llm), llm.max_tokens, llm.temperature,
+                              llm.thinking))
+        log.info("llm: %s request %d (%s, %d transcript lines)", ep.provider,
+                 self._answer_gen, "regenerate" if regenerate else "suggest", len(segments))
+
+    def _llm_endpoint(self) -> tuple[Provider, Endpoint | None]:
+        """The current AI provider, and where to send requests (None: no key stored)."""
+        llm = self.settings.llm
+        prov = provider(llm.provider)
+        key = secrets.get_llm_key(prov.id)
+        if not key:
+            return prov, None
+        return prov, Endpoint(prov.id, key, llm.base_url if prov.id == "deepseek" else "")
 
     def _on_answer_delta(self, gen: int, text: str) -> None:
         if gen == self._answer_gen:
@@ -362,9 +372,9 @@ class App(QObject):
 
     def _summarize(self, segments: list[Segment]) -> tuple[str | None, str | None]:
         """(summary, None) or (None, why there is none). Shows progress; can be skipped."""
-        key = secrets.get_api_key()
-        if not key:
-            return None, "no DeepSeek API key is set"
+        prov, ep = self._llm_endpoint()
+        if ep is None:
+            return None, f"no {prov.label} API key is set"
         llm = self.settings.llm
         result: dict[str, str] = {}
         loop = QEventLoop()
@@ -389,14 +399,15 @@ class App(QObject):
         dlg.canceled.connect(lambda: (result.setdefault("error", "skipped"), loop.quit()))
         timer = QTimer(self)
         timer.setSingleShot(True)
-        timer.timeout.connect(lambda: (result.setdefault("error", "DeepSeek took too long"),
+        timer.timeout.connect(lambda: (result.setdefault("error",
+                                                         f"{prov.label} took too long"),
                                        loop.quit()))
         self.summary_llm.finished.connect(done)
         self.summary_llm.failed.connect(failed)
         gen_box = [0]
         try:
-            gen_box[0] = self.summary_llm.request(key, llm.base_url,
-                                                  summary_request(segments, llm.model))
+            gen_box[0] = self.summary_llm.request(ep, summary_request(segments,
+                                                                      llm_model(llm)))
             dlg.show()
             timer.start(int(SUMMARY_TIMEOUT_S * 1000))
             if not result:
@@ -420,10 +431,10 @@ class App(QObject):
     def _record_deepgram_usage(self, model: str, seconds: float) -> None:
         self.usage.record_deepgram(model, seconds)
 
-    def _record_usage(self, model: str, usage: dict) -> None:
-        counts = self.usage.record(model, usage)
-        log.info("llm: usage %d in (%d cached) + %d out tokens", counts.hit + counts.miss,
-                 counts.hit, counts.output)
+    def _record_usage(self, provider_id: str, model: str, usage: dict) -> None:
+        counts = self.usage.record(provider_id, model, usage)
+        log.info("llm: %s usage %d in (%d cached) + %d out tokens", provider_id,
+                 counts.input + counts.cached, counts.cached, counts.output)
 
     def _on_transcript(self, t: Transcript) -> None:
         self.transcript.add(Segment(t.source, t.started_at, t.text))
@@ -508,10 +519,10 @@ class App(QObject):
         self.transcription.apply_settings(new.asr)
         if new.hotkeys != old_hotkeys and self._started and not self._closing:
             self._register_hotkeys()
-        key = secrets.get_api_key()
-        if self.key_rejected and key != self._rejected_key:
-            self.key_rejected = False  # a different key gets a fresh chance
-        self._has_key = key is not None
+        current = (new.llm.provider, secrets.get_llm_key(new.llm.provider))
+        if self.key_rejected and current != self._rejected_key:
+            self.key_rejected = False  # another provider or key gets a fresh chance
+        self._has_key = current[1] is not None
         self.save_settings()
         self.refresh_health()
 
@@ -542,6 +553,7 @@ class App(QObject):
         notice, until = self._notice
         return HealthInputs(
             paused=self.paused, has_key=self._has_key, key_rejected=self.key_rejected,
+            provider_label=provider(self.settings.llm.provider).label,
             audio=self.capture.status(), keepalive=self.capture.keepalive_active,
             asr=self.transcription.status(), model_name=engine_label(self.settings.asr),
             notice=notice if time.monotonic() < until else "")

@@ -1,4 +1,7 @@
-"""API key storage in Windows Credential Manager (via keyring): DeepSeek and Deepgram.
+"""API key storage in Windows Credential Manager (via keyring).
+
+One entry per service: DeepSeek, Claude and Gemini (answers and summaries) and Deepgram
+(cloud transcription).
 
 Keys never touch settings.json or the logs. All functions swallow backend errors and log
 them, so a broken credential store shows up as "Configuration Required", not a crash.
@@ -11,7 +14,17 @@ import logging
 import keyring
 from keyring.errors import KeyringError, PasswordDeleteError
 
-from .defaults import KEYRING_API_KEY_USER, KEYRING_DEEPGRAM_KEY_USER, KEYRING_SERVICE
+from .defaults import (
+    KEYRING_API_KEY_USER,
+    KEYRING_CLAUDE_KEY_USER,
+    KEYRING_DEEPGRAM_KEY_USER,
+    KEYRING_GEMINI_KEY_USER,
+    KEYRING_SERVICE,
+    LLM_CLAUDE,
+    LLM_GEMINI,
+)
+
+_LLM_USERS = {LLM_CLAUDE: KEYRING_CLAUDE_KEY_USER, LLM_GEMINI: KEYRING_GEMINI_KEY_USER}
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +73,16 @@ def set_api_key(key: str) -> bool:
 
 def delete_api_key() -> bool:
     return _delete(KEYRING_API_KEY_USER)
+
+
+# --- any AI provider (deepseek, claude, gemini) --------------------------------------------
+def get_llm_key(provider_id: str) -> str | None:
+    return _get(_LLM_USERS.get(provider_id, KEYRING_API_KEY_USER))
+
+
+def set_llm_key(provider_id: str, key: str) -> bool:
+    """Store the provider's key; an empty key removes it."""
+    return _set(_LLM_USERS.get(provider_id, KEYRING_API_KEY_USER), key)
 
 
 # --- Deepgram (cloud transcription) --------------------------------------------------------

@@ -12,23 +12,29 @@ from interview_assistant.config import settings as sm
 from interview_assistant.core import export
 from interview_assistant.core.transcript import Segment
 from interview_assistant.core.usage import (
+    CLAUDE,
+    CLAUDE_PRICES,
+    DEEPGRAM,
+    DEEPSEEK,
+    GEMINI,
     PRICES,
     DayUsage,
+    ServiceUsage,
     UsageLog,
+    claude_price_for,
     cost_usd,
     deepgram_cost_usd,
     deepgram_price_for,
+    gemini_price_for,
     is_peak,
+    openai_counts,
     price_for,
-    usage_counts,
 )
 from interview_assistant.llm.deepseek import DeepSeekClient
 from interview_assistant.llm.summary import SUMMARY_PROMPT, summary_messages, summary_request
 from interview_assistant.llm.worker import LlmWorker
 from interview_assistant.ui.settings_panel import SettingsPanel, UsageSection
 from interview_assistant.ui.widgets.usage_chart import (
-    DEEPGRAM,
-    DEEPSEEK,
     UsageChart,
     day_tooltip,
     format_minutes,
@@ -80,11 +86,51 @@ def test_cost_uses_cache_prices_and_off_peak_discount():
 
 
 def test_usage_counts_tolerate_missing_fields():
-    c = usage_counts({"prompt_tokens": 500, "prompt_cache_hit_tokens": 100,
-                      "completion_tokens": "40"})
-    assert (c.hit, c.miss, c.output, c.reasoning, c.requests) == (100, 400, 40, 0, 1)
-    assert usage_counts({}).tokens == 0
-    assert usage_counts({"completion_tokens": None, "completion_tokens_details": None}).output == 0
+    c = openai_counts({"prompt_tokens": 500, "prompt_cache_hit_tokens": 100,
+                       "completion_tokens": "40"})
+    assert (c.cached, c.input, c.output, c.reasoning, c.requests) == (100, 400, 40, 0, 1)
+    assert openai_counts({}).tokens == 0
+    assert openai_counts({"completion_tokens": None,
+                          "completion_tokens_details": None}).output == 0
+
+
+def test_gemini_style_usage_counts_cached_and_separate_thinking():
+    inside = openai_counts({"prompt_tokens": 1000, "completion_tokens": 300,
+                            "prompt_tokens_details": {"cached_tokens": 600},
+                            "completion_tokens_details": {"reasoning_tokens": 100},
+                            "total_tokens": 1300})  # thinking counted in completion_tokens
+    assert (inside.cached, inside.input, inside.output, inside.reasoning) == (600, 400, 300, 100)
+    apart = openai_counts({"prompt_tokens": 1000, "completion_tokens": 300,
+                           "completion_tokens_details": {"reasoning_tokens": 100},
+                           "total_tokens": 1400})  # thinking reported outside it
+    assert apart.output == 400
+
+
+def test_claude_prices_include_cache_writes_and_reads(tmp_path):
+    assert claude_price_for("claude-opus-5-5") == (CLAUDE_PRICES["claude-opus-5-5"], False)
+    assert claude_price_for("claude-sonnet-9")[0] == CLAUDE_PRICES["claude-sonnet-5-5"]
+    assert claude_price_for("claude-haiku-9") == (CLAUDE_PRICES["claude-haiku-5-5"], True)
+    assert claude_price_for("claude-next")[0] == CLAUDE_PRICES["claude-opus-5-5"]
+    log = UsageLog(tmp_path / "usage.json")
+    c = log.record(CLAUDE, "claude-opus-5-5", {
+        "input_tokens": 1_000_000, "cache_creation_input_tokens": 1_000_000,
+        "cache_read_input_tokens": 1_000_000, "output_tokens": 1_000_000})
+    assert (c.input, c.cached, c.output) == (2_000_000, 1_000_000, 1_000_000)
+    assert c.cost == pytest.approx(4.00 + 5.00 + 0.20 + 20.00)
+
+
+def test_gemini_prices_change_on_their_date(tmp_path):
+    assert gemini_price_for("gemini-3.8-flash", date(2026, 12, 31)) == \
+        ((0.75, 0.075, 3.75), False)
+    assert gemini_price_for("gemini-3.8-flash", date(2027, 1, 1))[0] == (1.50, 0.15, 7.50)
+    assert gemini_price_for("gemini-4-neon", date(2027, 6, 1))[0] == (3.00, 0.15, 15.00)
+    assert gemini_price_for("gemini-9", date(2026, 12, 1)) == ((0.75, 0.075, 3.75), True)
+    log = UsageLog(tmp_path / "usage.json")
+    usage = {"prompt_tokens": 1_000_000, "completion_tokens": 1_000_000}
+    before = log.record(GEMINI, "gemini-3.8-flash", usage, datetime(2026, 12, 31, 12, 0))
+    after = log.record(GEMINI, "gemini-3.8-flash", usage, datetime(2027, 1, 2, 12, 0))
+    assert before.cost == pytest.approx(0.75 + 3.75)
+    assert after.cost == pytest.approx(1.50 + 7.50)
 
 
 # --- usage log -------------------------------------------------------------------------------
@@ -92,17 +138,17 @@ def test_usage_log_adds_up_per_local_day_and_persists(tmp_path):
     path = tmp_path / "usage.json"
     log = UsageLog(path)
     morning = datetime(2026, 12, 10, 9, 0).astimezone()
-    log.record("deepseek-flash", USAGE, morning)
-    log.record("deepseek-flash", USAGE, morning + timedelta(hours=3))
-    log.record("deepseek-flash", USAGE, morning - timedelta(days=2))
+    log.record(DEEPSEEK, "deepseek-flash", USAGE, morning)
+    log.record(DEEPSEEK, "deepseek-flash", USAGE, morning + timedelta(hours=3))
+    log.record(DEEPSEEK, "deepseek-flash", USAGE, morning - timedelta(days=2))
     days = UsageLog(path).last_days(30, date(2026, 12, 10))  # reloaded from disk
     assert len(days) == 30 and days[-1][0] == date(2026, 12, 10)
     assert days[0][0] == date(2026, 11, 11)
-    today = days[-1][1]
+    today = days[-1][1].get(DEEPSEEK)
     assert today.requests == 2 and today.tokens == 2 * 1300 and today.cost > 0
-    assert days[-3][1].requests == 1 and days[-2][1].requests == 0
+    assert days[-3][1].get(DEEPSEEK).requests == 1 and days[-2][1].get(DEEPSEEK).requests == 0
     total, today2 = UsageLog(path).totals(30, date(2026, 12, 10))
-    assert total.requests == 3 and today2.requests == 2
+    assert total.get(DEEPSEEK).requests == 3 and today2.get(DEEPSEEK).requests == 2
     assert UsageLog(path).first_day() == date(2026, 12, 8)
     text = path.read_text(encoding="utf-8")
     assert "Tell me" not in text and "prompt" not in text  # counts only
@@ -111,8 +157,8 @@ def test_usage_log_adds_up_per_local_day_and_persists(tmp_path):
 def test_usage_log_drops_old_days(tmp_path):
     log = UsageLog(tmp_path / "usage.json")
     now = datetime(2026, 12, 10, 12, 0).astimezone()
-    log.record("deepseek-flash", USAGE, now - timedelta(days=120))
-    log.record("deepseek-flash", USAGE, now)
+    log.record(DEEPSEEK, "deepseek-flash", USAGE, now - timedelta(days=120))
+    log.record(DEEPSEEK, "deepseek-flash", USAGE, now)
     assert UsageLog(tmp_path / "usage.json").first_day() == date(2026, 12, 10)
 
 
@@ -125,7 +171,8 @@ def test_corrupt_usage_log_is_set_aside(tmp_path):
     path.write_text(json.dumps({"days": {"2026-12-01": {"requests": "x", "cost": 0.5},
                                          "nonsense": {}}}), encoding="utf-8")
     days = dict(UsageLog(path).last_days(30, date(2026, 12, 10)))
-    assert days[date(2026, 12, 1)].cost == 0.5 and days[date(2026, 12, 1)].requests == 0
+    old = days[date(2026, 12, 1)].get(DEEPSEEK)
+    assert old.cost == 0.5 and old.requests == 0
 
 
 def test_deepgram_usage_is_priced_per_second_and_kept_apart(tmp_path):
@@ -135,28 +182,36 @@ def test_deepgram_usage_is_priced_per_second_and_kept_apart(tmp_path):
     path = tmp_path / "usage.json"
     log = UsageLog(path)
     now = datetime(2026, 12, 10, 9, 0).astimezone()
-    log.record("deepseek-flash", USAGE, now)
+    log.record(DEEPSEEK, "deepseek-flash", USAGE, now)
     log.record_deepgram("nova-3", 4.5, now)
     log.record_deepgram("nova-3", 1.5, now)
     total, today = UsageLog(path).totals(30, date(2026, 12, 10))  # reloaded from disk
-    assert (today.requests, today.dg_requests, today.dg_seconds) == (1, 2, 6.0)
-    assert today.dg_cost == pytest.approx(0.1 * 0.0043)
-    assert today.total_cost == pytest.approx(today.cost + today.dg_cost)
+    dg = today.get(DEEPGRAM)
+    assert (today.get(DEEPSEEK).requests, dg.requests, dg.seconds) == (1, 2, 6.0)
+    assert dg.cost == pytest.approx(0.1 * 0.0043)
+    assert today.total_cost == pytest.approx(today.get(DEEPSEEK).cost + dg.cost)
     assert total.any_requests and not DayUsage().any_requests
-    raw = json.loads(path.read_text(encoding="utf-8"))["days"]["2026-12-10"]
-    assert raw["dg_seconds"] == 6.0  # numbers only
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["version"] == 2
+    assert raw["days"]["2026-12-10"]["deepgram"]["seconds"] == 6.0  # numbers only
 
 
-def test_old_usage_files_load_without_deepgram_fields(tmp_path):
+def test_version_1_usage_files_migrate(tmp_path):
     path = tmp_path / "usage.json"
     path.write_text(json.dumps({"version": 1, "days": {"2026-12-01": {
         "requests": 2, "hit": 1, "miss": 2, "output": 3, "reasoning": 0, "cost": 0.25},
         "2026-12-02": {"dg_requests": 1, "dg_seconds": "x", "dg_cost": -1}}}), encoding="utf-8")
-    days = dict(UsageLog(path).last_days(30, date(2026, 12, 10)))
+    log = UsageLog(path)
+    days = dict(log.last_days(30, date(2026, 12, 10)))
     old = days[date(2026, 12, 1)]
-    assert (old.requests, old.cost, old.dg_requests, old.dg_cost) == (2, 0.25, 0, 0.0)
-    odd = days[date(2026, 12, 2)]
-    assert (odd.dg_requests, odd.dg_seconds, odd.dg_cost) == (1, 0.0, 0.0)
+    ds = old.get(DEEPSEEK)
+    assert (ds.requests, ds.cached, ds.input, ds.output, ds.cost) == (2, 1, 2, 3, 0.25)
+    assert DEEPGRAM not in old.services
+    odd = days[date(2026, 12, 2)].get(DEEPGRAM)
+    assert (odd.requests, odd.seconds, odd.cost) == (1, 0.0, 0.0)
+    log.record_deepgram("nova-3", 1, datetime(2026, 12, 10, 9, 0))  # saved as version 2
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["version"] == 2 and raw["days"]["2026-12-01"]["deepseek"]["requests"] == 2
 
 
 # --- client and worker report usage ------------------------------------------------------------
@@ -181,14 +236,17 @@ def test_cancelled_stream_reports_no_usage():
 
 
 def test_worker_emits_usage_with_the_model(qtbot):
+    from interview_assistant.llm.providers import Endpoint
     from interview_assistant.llm.worker import AnswerRequest
 
     sdk = FakeSdk(["Short answer."], usage={"prompt": 400, "hit": 0, "completion": 20})
     worker = LlmWorker(fake_client_factory(sdk))
     with qtbot.waitSignal(worker.usage, timeout=2000) as sig:
-        worker.request("k", "u", AnswerRequest([], "deepseek-v4-pro", 100, 0.5))
-    model, usage = sig.args
-    assert model == "deepseek-v4-pro" and usage["prompt_tokens"] == 400
+        worker.request(Endpoint("deepseek", "k", "u"),
+                       AnswerRequest([], "deepseek-v4-pro", 100, 0.5))
+    provider, model, usage = sig.args
+    assert provider == "deepseek" and model == "deepseek-v4-pro"
+    assert usage["prompt_tokens"] == 400
 
 
 # --- chart -----------------------------------------------------------------------------------
@@ -210,9 +268,14 @@ def days_with(costs: dict[int, float], today=date(2026, 12, 10)):
     for i in range(29, -1, -1):
         d = today - timedelta(days=i)
         c = costs.get(i, 0.0)
-        out.append((d, DayUsage(requests=3 if c else 0, hit=1000, miss=500, output=200, cost=c)
+        out.append((d, day_of(DEEPSEEK, requests=3, cached=1000, input=500, output=200, cost=c)
                     if c else DayUsage()))
     return out
+
+
+def day_of(service=None, **counts) -> DayUsage:
+    """A DayUsage with one service's counts (more via day.services)."""
+    return DayUsage({service: ServiceUsage(**counts)} if service else {})
 
 
 def test_chart_draws_30_bars_scaled_to_the_top_tick(qtbot):
@@ -239,9 +302,10 @@ def test_chart_shows_the_selected_service(qtbot):
     qtbot.addWidget(chart)
     chart.resize(560, 240)
     days = days_with({0: 0.01})
-    days[-1] = (days[-1][0], DayUsage(requests=1, cost=0.01, dg_requests=5, dg_seconds=60,
-                                      dg_cost=0.004))
-    days[-3] = (days[-3][0], DayUsage(dg_requests=1, dg_seconds=30, dg_cost=0.002))
+    last = day_of(DEEPSEEK, requests=1, cost=0.01)
+    last.services[DEEPGRAM] = ServiceUsage(requests=5, seconds=60, cost=0.004)
+    days[-1] = (days[-1][0], last)
+    days[-3] = (days[-3][0], day_of(DEEPGRAM, requests=1, seconds=30, cost=0.002))
     chart.set_days(days)
     plot = chart.plot_rect()
     assert chart.series == DEEPSEEK and chart.bar_rects()[-3].height() == 0
@@ -262,9 +326,12 @@ def test_chart_shows_the_selected_service(qtbot):
 
 def test_chart_tooltip_and_empty_state(qtbot):
     d = date(2026, 12, 9)
-    day = DayUsage(requests=14, hit=30_000, miss=5_000, output=3_000, cost=0.0123,
-                   dg_requests=12, dg_seconds=150, dg_cost=0.0108)
-    assert day_tooltip(d, day) == "Wed 9 Dec: $0.0123 · 14 answers · 38k tokens"
+    day = day_of(DEEPSEEK, requests=14, cached=30_000, input=5_000, output=3_000, cost=0.0123)
+    day.services[DEEPGRAM] = ServiceUsage(requests=12, seconds=150, cost=0.0108)
+    day.services[CLAUDE] = ServiceUsage(requests=1, input=2_000, output=500, cost=0.02)
+    assert day_tooltip(d, day) == "Wed 9 Dec: $0.0123 · 14 requests · 38k tokens"
+    assert day_tooltip(d, day, CLAUDE) == "Wed 9 Dec: $0.02 · 1 request · 2k tokens"
+    assert day_tooltip(d, day, GEMINI) == "Wed 9 Dec: no answers"
     assert day_tooltip(d, day, DEEPGRAM) == \
         "Wed 9 Dec: $0.0108 · 2.5 min of audio · 12 sentences"
     assert day_tooltip(d, DayUsage()) == "Wed 9 Dec: no answers"
@@ -280,8 +347,9 @@ def test_chart_tooltip_and_empty_state(qtbot):
 
 def test_usage_page_lists_the_services_and_shows_one(qtbot, tmp_path):
     log = UsageLog(tmp_path / "usage.json")
-    log.record("deepseek-flash", USAGE)
-    log.record("deepseek-flash", USAGE)
+    log.record(DEEPSEEK, "deepseek-flash", USAGE)
+    log.record(DEEPSEEK, "deepseek-flash", USAGE)
+    log.record(CLAUDE, "claude-opus-5-5", {"input_tokens": 1000, "output_tokens": 100})
     log.record_deepgram("nova-3", 90)
     panel = SettingsPanel(sm.Settings(), usage=log)
     qtbot.addWidget(panel)
@@ -289,16 +357,23 @@ def test_usage_page_lists_the_services_and_shows_one(qtbot, tmp_path):
     page = panel.current_section
     assert isinstance(page, UsageSection)
     names = [page.service_list.item(i).text() for i in range(page.service_list.count())]
-    assert names == ["DeepSeek", "Deepgram"]
-    assert "both services" in page.overall_lbl.text()
+    assert names == ["DeepSeek", "Claude", "Gemini", "Deepgram"]
+    assert "all services" in page.overall_lbl.text()
     assert page.service == DEEPSEEK and page.chart.series == DEEPSEEK
     assert page.name_lbl.text() == "DeepSeek answers"
-    assert "2 answers" in page.totals_lbl.text() and "last 30 days" in page.totals_lbl.text()
+    assert "2 requests" in page.totals_lbl.text() and "last 30 days" in page.totals_lbl.text()
     assert page.today_lbl.text().startswith("Today $")
     assert "platform.deepseek.com" in page.note.text()
     assert "Counted on this PC since" in page.note.text()
     assert page.chart.has_data
-    page.service_list.setCurrentRow(DEEPGRAM)
+    page.service_list.setCurrentRow(1)
+    assert page.chart.series == CLAUDE and page.name_lbl.text() == "Claude answers"
+    assert "1 request · 1k tokens" in page.totals_lbl.text()
+    assert "platform.claude.com" in page.note.text() and page.chart.has_data
+    page.service_list.setCurrentRow(2)
+    assert page.chart.series == GEMINI and not page.chart.has_data
+    assert "free tier" in page.note.text()
+    page.service_list.setCurrentRow(3)
     assert page.chart.series == DEEPGRAM and page.name_lbl.text() == "Deepgram transcription"
     assert "1.5 min of audio · 1 sentence" in page.totals_lbl.text()
     assert "console.deepgram.com" in page.note.text() and "$0.0043/min" in page.note.text()
@@ -386,7 +461,7 @@ def test_close_saves_markdown_with_the_summary(qtbot, qapp, tmp_path, monkeypatc
     assert req["extra_body"] == {"thinking": {"type": "disabled"}}
     assert "Any questions for us?" in req["messages"][1]["content"]
     assert app.settings.saving.last_folder == str(app.target.parent)
-    qtbot.waitUntil(lambda: app.usage.totals()[1].requests == 1, timeout=2000)
+    qtbot.waitUntil(lambda: app.usage.totals()[1].get(DEEPSEEK).requests == 1, timeout=2000)
 
 
 def test_dont_save_closes_and_cancel_keeps_the_window(qtbot, qapp, tmp_path, monkeypatch):
@@ -492,9 +567,9 @@ def test_suggest_usage_is_recorded(qtbot, qapp, tmp_path, monkeypatch, memory_ke
     app = summary_app(qapp, tmp_path, sdk, monkeypatch, answer="discard")
     qtbot.addWidget(app.window)
     app.window.suggest_btn.click()
-    qtbot.waitUntil(lambda: app.usage.totals()[1].requests == 1, timeout=3000)
-    today = app.usage.totals()[1]
-    assert (today.hit, today.miss, today.output) == (1200, 300, 80) and today.cost > 0
+    qtbot.waitUntil(lambda: app.usage.totals()[1].get(DEEPSEEK).requests == 1, timeout=3000)
+    today = app.usage.totals()[1].get(DEEPSEEK)
+    assert (today.cached, today.input, today.output) == (1200, 300, 80) and today.cost > 0
 
 
 # --- Save button / hotkey ----------------------------------------------------------------------
