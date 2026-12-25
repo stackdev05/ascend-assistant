@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QObject, Signal
 
 from .deepseek import map_error
-from .errors import ErrorKind, LlmError
+from .errors import ErrorKind, error
 from .providers import Endpoint, make_client, provider
 
 log = logging.getLogger(__name__)
@@ -125,7 +125,6 @@ class LlmWorker(QObject):
         if not self._current(gen):
             return
         if not answer.strip():
-            self.failed.emit(gen, LlmError(ErrorKind.OTHER, f"{label} returned an empty "
-                                                            "answer. Try Regenerate."))
+            self.failed.emit(gen, error(ErrorKind.EMPTY, label))
             return
         self.finished.emit(gen, answer)

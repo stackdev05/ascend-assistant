@@ -19,6 +19,7 @@ class ErrorKind(Enum):
     SERVER = "server"
     BAD_REQUEST = "bad_request"
     REGION = "region"
+    EMPTY = "empty"  # no text; for a suggestion that can be the right answer
     OTHER = "other"
 
 
@@ -31,6 +32,7 @@ _MESSAGES = {
     ErrorKind.SERVER: "{p} is having problems right now. Try again shortly.",
     ErrorKind.REGION: "{p} isn't available from your location. Choose another AI provider "
                       "in Settings → API.",
+    ErrorKind.EMPTY: "{p} returned an empty answer. Try again.",
 }
 
 

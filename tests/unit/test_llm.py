@@ -1,3 +1,4 @@
+import itertools
 import threading
 import time
 from datetime import datetime, timedelta
@@ -6,8 +7,15 @@ import httpx2
 import openai
 import pytest
 
+from ascend_assistant.config.defaults import SYSTEM_PROMPT
+from ascend_assistant.config.settings import new_prompt
 from ascend_assistant.core.transcript import Segment
-from ascend_assistant.llm.context import build_messages, format_transcript, merge_turns
+from ascend_assistant.llm.context import (
+    build_messages,
+    format_transcript,
+    merge_turns,
+    user_message,
+)
 from ascend_assistant.llm.deepseek import (
     THINKING_TOKENS,
     DeepSeekClient,
@@ -20,6 +28,7 @@ from ascend_assistant.llm.worker import AnswerRequest, LlmWorker
 from tests.fakes import FakeSdk, api_error, chunk, fake_client_factory
 
 NOW = datetime(2026, 12, 10, 10, 30, 0)
+PROMPT = new_prompt("Default")
 
 
 def seg(source, minutes_ago, text):
@@ -37,15 +46,61 @@ def test_merge_turns_joins_consecutive_lines_of_one_speaker():
 def test_messages_have_system_prompt_first_and_recent_transcript():
     segs = [seg("loopback", 30, "Old small talk."), seg("loopback", 2, "What is your "
             "biggest strength?"), seg("mic", 1, "Let me think.")]
-    msgs = build_messages("SYSTEM", segs, minutes=10, max_chars=5000, now=NOW)
+    msgs = build_messages(PROMPT, segs, minutes=10, max_chars=5000, now=NOW)
     assert [m["role"] for m in msgs] == ["system", "user"]
-    assert msgs[0]["content"] == "SYSTEM"
+    assert msgs[0]["content"] == SYSTEM_PROMPT
     user = msgs[1]["content"]
     assert "Old small talk" not in user  # outside the 10-minute window
     assert "[10:28:00] Interviewer: What is your biggest strength?" in user
     assert "[10:29:00] You: Let me think." in user
     assert user.index("Interviewer") < user.index("You:")
-    assert user.endswith("answer the interviewer's most recent question.")
+    assert user.endswith("Return only the spoken answer.")
+
+
+def test_the_user_message_in_full():
+    p = new_prompt("Job", job_description="Backend role", resume="Python, 10 years",
+                   proposal="I can help", use_job_description=True, use_resume=True,
+                   use_proposal=True)
+    assert user_message(p, "Interviewer: Hi") == """\
+<job_description>
+Backend role
+</job_description>
+
+<resume>
+Python, 10 years
+</resume>
+
+<my_proposal>
+I can help
+</my_proposal>
+
+<live_transcript>
+Interviewer: Hi
+</live_transcript>
+
+The transcript is ordered from oldest to newest.
+
+Suggest what I should say next. Focus on the interviewer's latest unanswered question and use \
+relevant conversation history and candidate information to personalize the answer.
+
+Return only the spoken answer."""
+
+
+@pytest.mark.parametrize("on", list(itertools.product([True, False], repeat=3)))
+def test_only_checked_texts_are_sent(on):
+    fields = dict(zip(("job_description", "resume", "proposal"), on, strict=True))
+    p = new_prompt("P", job_description="JOB {{X}}", resume="CV", proposal="PITCH",
+                   **{f"use_{k}": v for k, v in fields.items()})
+    text = user_message(p, "T")
+    assert ("<job_description>\nJOB {{X}}\n" in text, "<resume>\nCV\n" in text,
+            "<my_proposal>\nPITCH\n" in text) == on
+    assert text.count("<") == 2 * (1 + sum(on))
+
+
+def test_a_checked_but_empty_text_is_left_out():
+    text = user_message(new_prompt("P", resume=" \n", use_resume=True), "T")
+    assert text == user_message(PROMPT, "T")
+    assert text.startswith("<live_transcript>\nT\n</live_transcript>\n\nThe transcript is")
 
 
 def test_char_cap_keeps_the_newest_lines():
@@ -63,14 +118,14 @@ def test_single_huge_turn_is_truncated_from_the_start():
 
 
 def test_regenerate_asks_for_a_different_answer():
-    msgs = build_messages("S", [seg("loopback", 1, "Why us?")], minutes=10, max_chars=5000,
+    msgs = build_messages(PROMPT, [seg("loopback", 1, "Why us?")], minutes=10, max_chars=5000,
                           avoid="Because you are great.", now=NOW)
     assert "different answer" in msgs[1]["content"]
     assert msgs[1]["content"].endswith("Because you are great.")
 
 
 def test_empty_transcript_is_stated():
-    msgs = build_messages("S", [], minutes=10, max_chars=5000, now=NOW)
+    msgs = build_messages(PROMPT, [], minutes=10, max_chars=5000, now=NOW)
     assert "(nothing transcribed yet)" in msgs[1]["content"]
 
 
@@ -229,7 +284,7 @@ def test_cancel_emits_nothing_more(qtbot):
 
 
 @pytest.mark.parametrize("reply,kind", [(api_error(402), ErrorKind.BALANCE),
-                                        ([chunk("")], ErrorKind.OTHER)])
+                                        ([chunk("")], ErrorKind.EMPTY)])
 def test_worker_reports_failures(qtbot, reply, kind):
     w = LlmWorker(fake_client_factory(FakeSdk([reply])))
     events = collect(w)

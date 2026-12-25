@@ -20,6 +20,7 @@ from ascend_assistant.llm.deepseek import DeepSeekClient
 from ascend_assistant.llm.errors import ErrorKind, LlmError, message
 from ascend_assistant.llm.gemini import GEMINI_BASE_URL, GeminiClient
 from ascend_assistant.llm.providers import PROVIDERS, Endpoint, make_client, provider
+from ascend_assistant.ui.widgets.answer_view import NO_SUGGESTION
 from tests.fakes import FakeSdk
 
 MESSAGES = [{"role": "system", "content": "You are my interview coach."},
@@ -300,6 +301,23 @@ def provider_app(qapp, tmp_path, sdk, endpoints, monkeypatch, provider_id, model
     for seg in INTERVIEW:
         app.transcript.add(seg)
     return app
+
+
+def test_an_empty_answer_is_a_quiet_note_not_an_error(qtbot, qapp, tmp_path, monkeypatch,
+                                                      memory_keyring):
+    secrets.set_api_key("sk-fake0000deepseek")
+    sdk = FakeSdk([" ", "An answer."])
+    app = provider_app(qapp, tmp_path, sdk, [], monkeypatch,
+                       "deepseek", "model", "deepseek-flash")
+    qtbot.addWidget(app.window)
+    view = app.window.answer
+    app.window.suggest_btn.click()
+    qtbot.waitUntil(lambda: view._state.text() == NO_SUGGESTION, timeout=3000)
+    assert not view.streaming and view._error.isHidden() and not app.key_rejected
+    app.window.suggest_btn.click()  # the note goes away with the next answer
+    qtbot.waitUntil(lambda: "An answer." in view.plain_text() and not view.streaming,
+                    timeout=3000)
+    assert view._state.isHidden()
 
 
 def test_answers_and_summaries_use_the_current_provider(qtbot, qapp, tmp_path, monkeypatch,

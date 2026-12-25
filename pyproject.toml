@@ -18,6 +18,7 @@ dependencies = [
     "openai>=1.40",  # DeepSeek, and Gemini through its OpenAI-compatible endpoint
     "anthropic>=2.22",  # Claude
     "keyring>=25",
+    "pypdf>=6",  # reads an uploaded resume
     "httpx2>=2.18",  # Deepgram requests (also used by the OpenAI SDK)
 ]
 

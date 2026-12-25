@@ -18,10 +18,12 @@ from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -62,24 +64,25 @@ from ..config.defaults import (
     DEFAULT_ASR_MODEL,
     DEFAULT_DEEPGRAM_MODEL,
     DEFAULT_LLM_PROVIDER,
-    DEFAULT_SYSTEM_PROMPT,
     HOTKEY_LABELS,
     LLM_CLAUDE,
     LLM_DEEPSEEK,
     LLM_GEMINI,
+    SYSTEM_PROMPT,
 )
 from ..config.settings import (
-    DEFAULT_PROMPT_NAME,
+    PROMPT_FIELDS,
     LlmSettings,
     Settings,
     clean_prompt_name,
-    default_prompts,
     find_prompt,
     llm_model,
+    new_prompt,
     normalize_prompts,
     unique_prompt_name,
 )
 from ..core import hotkeys as hk
+from ..core.documents import FILE_FILTER, DocumentError, extract_text
 from ..core.health import Status
 from ..core.library import Entry, InterviewLibrary, LibraryError
 from ..core.usage import (
@@ -91,6 +94,7 @@ from ..core.usage import (
     UsageLog,
     deepgram_price_for,
 )
+from ..llm.context import user_message
 from ..llm.errors import LlmError
 from ..llm.providers import PROVIDERS, Endpoint, Provider, make_client
 from . import icons
@@ -650,7 +654,10 @@ class ApiSection(Section):
 
 
 class PromptSection(Section):
-    """Saved system prompts. The selected one is edited on the right; one is current (sent).
+    """Saved prompts: what the AI is told about a job, next to the live transcript.
+
+    The selected one is edited on the right: a job description, a résumé and a proposal, each
+    with a checkbox that shows its field and sends it. One prompt is current (sent).
 
     Works on the panel's copy like every section: Save/Apply keep the changes, Cancel
     discards them (including new, renamed and deleted prompts).
@@ -659,8 +666,13 @@ class PromptSection(Section):
     title = "Prompts"
     icon = "message-square-text"
     expanding = True
-    reset_hint = "Restore the Default prompt's text and make it current (other prompts are kept)"
-    LIST_WIDTH = 200
+    resettable = False
+    LIST_WIDTH = 170
+    TEXTS = (  # field, title, hint while empty
+        ("job_description", "Job Description", "Paste the job description…"),
+        ("resume", "Resume", "Upload a file, or paste your resume as text…"),
+        ("proposal", "Proposal", "Paste the proposal or cover letter you sent…"),
+    )
 
     def __init__(self) -> None:
         super().__init__()
@@ -669,9 +681,9 @@ class PromptSection(Section):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
-        hint = QLabel("Instructions sent to the AI with every request, before the transcript. "
-                      "Keep one per role or company (your background, projects, résumé "
-                      "highlights) and choose which one is current.")
+        hint = QLabel("What the AI gets with every request, besides the live transcript. Keep "
+                      "one per job and choose which one is current. Only what you check is "
+                      "sent.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -716,12 +728,33 @@ class PromptSection(Section):
         top.addWidget(self.current_badge)
         top.addWidget(self.current_btn)
         right.addLayout(top)
-        self.editor = QPlainTextEdit()
-        self.editor.setMinimumHeight(260)  # grows with the window
-        self.editor.setPlaceholderText("Who you are and how the suggested answers should "
-                                       "sound…")
-        self.editor.textChanged.connect(self._on_text_changed)
-        right.addWidget(self.editor, 1)
+        self.checks: dict[str, QCheckBox] = {}
+        self.editors: dict[str, QPlainTextEdit] = {}
+        self.upload_btn = QPushButton(icons.icon("upload"), "Upload PDF or Word")
+        self.upload_btn.setToolTip("Read the text of a PDF or .docx file into this field. Only "
+                                   "the text is kept, not the file.")
+        self.upload_btn.setAutoDefault(False)
+        self.upload_btn.clicked.connect(self.upload_resume)
+        for key, title, placeholder in self.TEXTS:
+            check = QCheckBox(title)
+            check.setMinimumHeight(30)
+            check.toggled.connect(lambda on, k=key: self._on_toggled(k, on))
+            editor = QPlainTextEdit()
+            # The visible fields share the free height; the page scrolls below the minimum.
+            editor.setMinimumHeight(80)
+            editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+            editor.setPlaceholderText(placeholder)
+            editor.setAccessibleName(title)
+            editor.setTabChangesFocus(True)
+            editor.textChanged.connect(lambda k=key: self._on_text_changed(k))
+            self.checks[key], self.editors[key] = check, editor
+            row = QHBoxLayout()
+            row.addWidget(check, 1)
+            if key == "resume":
+                row.addWidget(self.upload_btn)
+            right.addLayout(row)
+            right.addWidget(editor, 1)
+        right.addStretch(0)  # takes the space only while every field is hidden
         self.info_lbl = QLabel()
         self.info_lbl.setObjectName("muted")
         self.info_lbl.setWordWrap(True)
@@ -748,26 +781,15 @@ class PromptSection(Section):
 
     # --- Section API ---------------------------------------------------------------------------
     def load(self, settings: Settings) -> None:
-        self._prompts = [dict(p) for p in settings.llm.prompts] or default_prompts()
+        self._prompts = [dict(p) for p in settings.llm.prompts]
         i = find_prompt(self._prompts, settings.llm.current_prompt)
         self._current = self._prompts[max(0, i)]["name"]
         self._refresh(max(0, i))
 
     def apply(self, settings: Settings) -> None:
-        settings.llm.prompts = [{"name": p["name"], "text": p["text"].strip()}
-                                for p in self._prompts]
+        settings.llm.prompts = [dict(p) for p in self._prompts]
         settings.llm.current_prompt = self._current
-        normalize_prompts(settings.llm)  # also sets system_prompt to the current text
-
-    def reset_defaults(self) -> None:
-        i = find_prompt(self._prompts, DEFAULT_PROMPT_NAME)
-        if i < 0:
-            self._prompts[:0] = default_prompts()
-            i = 0
-        else:
-            self._prompts[i]["text"] = DEFAULT_SYSTEM_PROMPT
-        self._current = self._prompts[i]["name"]
-        self._refresh(i)
+        normalize_prompts(settings.llm)
 
     # --- state -----------------------------------------------------------------------------------
     def names(self) -> list[str]:
@@ -796,11 +818,17 @@ class PromptSection(Section):
 
     def _show_selected(self, row: int) -> None:
         valid = 0 <= row < len(self._prompts)
-        p = self._prompts[row] if valid else {"name": "", "text": ""}
-        self.editor.blockSignals(True)
-        self.editor.setPlainText(p["text"])
-        self.editor.blockSignals(False)
-        self.editor.setEnabled(valid)
+        p = self._prompts[row] if valid else new_prompt("")
+        for key in PROMPT_FIELDS:
+            check, editor = self.checks[key], self.editors[key]
+            for w in (check, editor):
+                w.blockSignals(True)
+            check.setChecked(p[f"use_{key}"])
+            editor.setPlainText(p[key])
+            for w in (check, editor):
+                w.blockSignals(False)
+            check.setEnabled(valid)
+            self._show_field(key, p[f"use_{key}"])
         self.name_lbl.setText(p["name"])
         self.name_lbl.setToolTip(p["name"])
         is_current = valid and p["name"] == self._current
@@ -813,10 +841,24 @@ class PromptSection(Section):
                                    else "The last prompt can't be deleted")
         self._update_info()
 
-    def _on_text_changed(self) -> None:
+    def _show_field(self, key: str, on: bool) -> None:
+        self.editors[key].setVisible(on)
+        if key == "resume":
+            self.upload_btn.setVisible(on)
+
+    def _on_toggled(self, key: str, on: bool) -> None:
         row = self.selected_row()
         if row >= 0:
-            self._prompts[row]["text"] = self.editor.toPlainText()
+            self._prompts[row][f"use_{key}"] = on
+        self._show_field(key, on)
+        if on:
+            self.editors[key].setFocus()
+        self._update_info()
+
+    def _on_text_changed(self, key: str) -> None:
+        row = self.selected_row()
+        if row >= 0:
+            self._prompts[row][key] = self.editors[key].toPlainText()
         self._update_info()
 
     def _update_info(self) -> None:
@@ -824,15 +866,9 @@ class PromptSection(Section):
         if row < 0:
             self.info_lbl.setText("")
             return
-        text = self._prompts[row]["text"].strip()
-        if not text:
-            self.info_lbl.setText("Empty: while it is current, the built-in default "
-                                  "instructions are sent instead." if
-                                  self._prompts[row]["name"] == self._current else "Empty.")
-            return
-        tokens = max(1, round(len(text) / 4))  # ~4 characters per token for English
-        self.info_lbl.setText(f"{len(text):,} characters · about {tokens:,} tokens sent with "
-                              "every request")
+        # ~4 characters per token for English
+        tokens = round((len(SYSTEM_PROMPT) + len(user_message(self._prompts[row], ""))) / 4)
+        self.info_lbl.setText(f"About {tokens:,} tokens with every request, plus the transcript.")
 
     # --- actions -----------------------------------------------------------------------------
     def _ask_name(self, title: str, initial: str, own_row: int = -1) -> str | None:
@@ -853,17 +889,15 @@ class PromptSection(Section):
         name = self._ask_name("New prompt", unique_prompt_name(self._prompts, "New prompt"))
         if name is None:
             return
-        self._prompts.append({"name": name, "text": ""})
+        self._prompts.append(new_prompt(name))
         self._refresh(len(self._prompts) - 1)
-        self.editor.setFocus()
 
     def duplicate_selected(self) -> None:
         row = self.selected_row()
         if row < 0:
             return
         p = self._prompts[row]
-        copy_ = {"name": unique_prompt_name(self._prompts, f"{p['name']} copy"),
-                 "text": p["text"]}
+        copy_ = {**p, "name": unique_prompt_name(self._prompts, f"{p['name']} copy")}
         self._prompts.insert(row + 1, copy_)
         self._refresh(row + 1)
 
@@ -903,6 +937,27 @@ class PromptSection(Section):
         if is_current:
             self._current = self._prompts[new_row]["name"]
         self._refresh(new_row)
+
+    def upload_resume(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Upload resume", "", FILE_FILTER)
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            text, problem = extract_text(path), ""
+        except DocumentError as e:
+            text, problem = "", str(e)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if problem:
+            QMessageBox.warning(self, "Upload resume", problem)
+            return
+        editor = self.editors["resume"]
+        if editor.toPlainText().strip() and QMessageBox.question(
+                self, "Upload resume", "Replace the text in the Resume field with the text of "
+                "this file?") != QMessageBox.StandardButton.Yes:
+            return
+        editor.setPlainText(text)
 
     def _on_double_click(self, item: QListWidgetItem) -> None:
         self.list.setCurrentItem(item)

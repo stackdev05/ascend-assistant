@@ -15,7 +15,7 @@ from .audio.capture import AudioCapture, SourceState
 from .config import paths, secrets
 from .config import settings as settings_mod
 from .config.defaults import APP_DISPLAY_NAME
-from .config.settings import Settings, engine_label, llm_model
+from .config.settings import Settings, current_prompt, engine_label, llm_model
 from .core import export
 from .core.capture_protection import CaptureProtection
 from .core.health import SOURCE_LABELS, HealthInputs, HealthMonitor
@@ -225,7 +225,8 @@ class App(QObject):
             return
         llm = self.settings.llm
         avoid = self._last_answer if regenerate else ""
-        messages = build_messages(llm.system_prompt, segments, minutes=llm.context_minutes,
+        messages = build_messages(current_prompt(llm), segments,
+                                  minutes=llm.context_minutes,
                                   max_chars=llm.max_context_chars, avoid=avoid)
         answer.begin()
         self._request_key = (ep.provider, ep.key)
@@ -258,7 +259,11 @@ class App(QObject):
     def _on_answer_failed(self, gen: int, err: LlmError) -> None:
         if gen != self._answer_gen:
             return
-        self.window.answer.show_error(err.message)
+        if err.kind is ErrorKind.EMPTY:
+            # The system prompt asks for this when the interviewer asked nothing new.
+            self.window.answer.show_no_suggestion()
+        else:
+            self.window.answer.show_error(err.message)
         if err.kind is ErrorKind.AUTH:
             self._rejected_key = self._request_key
             self._set_key_rejected(True)

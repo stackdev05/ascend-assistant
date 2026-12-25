@@ -9,6 +9,7 @@ from ..theme import ContentFont
 
 RENDER_INTERVAL_MS = 50
 CURSOR = " ▍"
+NO_SUGGESTION = "no suggestion (no new question?)"
 
 
 class AnswerView(QWidget):
@@ -70,6 +71,11 @@ class AnswerView(QWidget):
         self._set_state("")
         self._dirty = True
         self._render()
+
+    def show_no_suggestion(self) -> None:
+        """The AI answered with nothing: a quiet note, not an error."""
+        self.finish()
+        self._set_state(NO_SUGGESTION)
 
     def show_error(self, message: str) -> None:
         self._streaming = False

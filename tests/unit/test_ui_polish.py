@@ -139,10 +139,11 @@ def test_settings_sidebar_switches_pages_and_resets_only_current(qtbot):
     prompt = panel.current_section
     assert isinstance(prompt, PromptSection)
     assert panel.pages.currentIndex() == panel.sections.index(prompt)
-    prompt.editor.setPlainText("custom")
+    prompt.checks["resume"].setChecked(True)
+    panel.show_section("Audio")
     panel.reset_current_section()
-    assert prompt.editor.toPlainText() != "custom"
-    assert disp.font_size.value() == 15  # another section is untouched
+    assert disp.font_size.value() == 15 and prompt.checks["resume"].isChecked()  # untouched
+    panel.show_section("Prompts")
     state = sm.WindowState()
     panel.resize(900, 640)
     panel.remember_view(state)
@@ -266,18 +267,19 @@ def test_settings_panel_has_a_minimum_size(qtbot):
     assert fresh.width() >= 860
 
 
-def test_system_prompt_editor_grows_with_the_panel(qtbot):
+def test_prompt_editors_grow_with_the_panel(qtbot):
     panel = SettingsPanel(sm.Settings())
     qtbot.addWidget(panel)
     panel.show_section("Prompts")
+    panel.current_section.checks["job_description"].setChecked(True)
     panel.show()
     panel.resize(880, 560)
     qtbot.wait(30)
-    small = panel.current_section.editor.height()
+    small = panel.current_section.editors["job_description"].height()
     panel.resize(880, 900)
     qtbot.wait(30)
-    assert panel.current_section.editor.height() > small + 200
-    assert small >= 260
+    assert panel.current_section.editors["job_description"].height() > small + 200
+    assert small >= 220
 
 
 # --- header, action bar, fonts -------------------------------------------------------------

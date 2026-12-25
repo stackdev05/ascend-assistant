@@ -9,6 +9,7 @@ secrets.py).
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 import os
@@ -33,23 +34,36 @@ from .defaults import (
     DEFAULT_HOTKEYS,
     DEFAULT_LLM_MODEL,
     DEFAULT_LLM_PROVIDER,
-    DEFAULT_SYSTEM_PROMPT,
     LLM_CLAUDE,
     LLM_GEMINI,
     LLM_PROVIDERS,
+    OLD_SYSTEM_PROMPT_HASH,
+    SYSTEM_PROMPT,
 )
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DEFAULT_PROMPT_NAME = "Default"
 MIGRATED_PROMPT_NAME = "My prompt"  # a customized prompt from before prompts could be saved
 PROMPT_NAME_MAX = 60
+# The texts of a saved prompt. Each has an on/off value, "use_<field>": off = kept, not sent.
+PROMPT_FIELDS = ("job_description", "resume", "proposal")
+
+
+def new_prompt(name: str, **values: str | bool) -> dict:
+    return {"name": name, **dict.fromkeys(PROMPT_FIELDS, ""),
+            **{f"use_{k}": False for k in PROMPT_FIELDS}, **values}
 
 
 def default_prompts() -> list[dict]:
-    return [{"name": DEFAULT_PROMPT_NAME, "text": DEFAULT_SYSTEM_PROMPT}]
+    return [new_prompt(DEFAULT_PROMPT_NAME)]
+
+
+def current_prompt(llm: LlmSettings) -> dict:
+    """The saved prompt that requests use."""
+    return llm.prompts[max(0, find_prompt(llm.prompts, llm.current_prompt))]
 
 
 def clean_prompt_name(name: str) -> str:
@@ -81,8 +95,7 @@ class LlmSettings:
     claude_model: str = DEFAULT_CLAUDE_MODEL
     gemini_model: str = DEFAULT_GEMINI_MODEL
     base_url: str = DEEPSEEK_BASE_URL
-    system_prompt: str = DEFAULT_SYSTEM_PROMPT  # the current prompt's text: what is sent
-    prompts: list[dict] = field(default_factory=default_prompts)  # saved: {"name", "text"}
+    prompts: list[dict] = field(default_factory=default_prompts)  # see new_prompt()
     current_prompt: str = DEFAULT_PROMPT_NAME  # name of the prompt in use
     context_minutes: int = 10  # transcript window sent with each request
     max_context_chars: int = 12_000  # ~3000 tokens hard cap
@@ -201,21 +214,23 @@ class Settings:
 
 
 def normalize_prompts(llm: LlmSettings) -> None:
-    """Valid, uniquely named prompts; current_prompt names one; system_prompt is its text."""
+    """Valid, uniquely named prompts with every field; current_prompt names one."""
     prompts: list[dict] = []
     for p in llm.prompts if isinstance(llm.prompts, list) else []:
-        if not isinstance(p, dict) or not isinstance(p.get("text"), str):
+        if not isinstance(p, dict) or not isinstance(p.get("name"), str):
             continue
-        name = clean_prompt_name(p.get("name", "")) if isinstance(p.get("name"), str) else ""
-        if name and find_prompt(prompts, name) < 0:
-            prompts.append({"name": name, "text": p["text"]})
-    if not prompts:
-        prompts = default_prompts()
-    i = find_prompt(prompts, llm.current_prompt) if isinstance(llm.current_prompt, str) else -1
-    current = prompts[max(0, i)]
-    llm.prompts = prompts
-    llm.current_prompt = current["name"]
-    llm.system_prompt = current["text"].strip() or DEFAULT_SYSTEM_PROMPT
+        name = clean_prompt_name(p["name"])
+        if not name or find_prompt(prompts, name) >= 0:
+            continue
+        clean = new_prompt(name, **{k: p[k].strip() for k in PROMPT_FIELDS
+                                    if isinstance(p.get(k), str)})
+        for k in PROMPT_FIELDS:
+            use = p.get(f"use_{k}")
+            clean[f"use_{k}"] = use if isinstance(use, bool) else bool(clean[k])
+        prompts.append(clean)
+    llm.prompts = prompts or default_prompts()
+    i = find_prompt(llm.prompts, llm.current_prompt) if isinstance(llm.current_prompt, str) else 0
+    llm.current_prompt = llm.prompts[max(0, i)]["name"]
 
 
 def _from_dict(cls: type, data: object):
@@ -234,7 +249,9 @@ def _from_dict(cls: type, data: object):
         elif _type_ok(hint, raw):
             values[f.name] = float(raw) if hint is float else raw
         else:
-            log.warning("settings: ignoring %s=%r (expected %s)", f.name, raw, hint)
+            # The type only: the value can hold private text, such as a résumé.
+            log.warning("settings: ignoring %s: %s (expected %s)", f.name,
+                        type(raw).__name__, hint)
     return dataclasses.replace(default, **values)
 
 
@@ -247,19 +264,36 @@ def _type_ok(hint, value) -> bool:
     return isinstance(value, origin)
 
 
+def _migrate_system_prompts(llm: LlmSettings, raw: dict) -> None:
+    """Up to 1.1.0 a prompt was an editable system prompt ({"name", "text"}).
+
+    An edited one often described the user, so it is kept in the résumé field, switched off:
+    nothing they wrote is lost, and nothing is sent until they choose to.
+    """
+    def edited(text: str) -> str:
+        text = text.strip()
+        digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+        return "" if text == SYSTEM_PROMPT.strip() or digest == OLD_SYSTEM_PROMPT_HASH else text
+
+    single = raw.get("system_prompt")
+    if "prompts" not in raw and isinstance(single, str) and edited(single):
+        # Older still: one prompt, without a name.
+        llm.prompts = [new_prompt(MIGRATED_PROMPT_NAME, resume=edited(single)),
+                       *default_prompts()]
+        llm.current_prompt = MIGRATED_PROMPT_NAME
+    for p in llm.prompts:  # not cleaned yet
+        if isinstance(p, dict) and isinstance(p.get("text"), str) and "resume" not in p:
+            p.update(resume=edited(p["text"]), use_resume=False)
+
+
 def _migrate(s: Settings, raw: dict) -> None:
     """Upgrade older schema versions in place. Add steps as the schema evolves."""
     display = raw.get("display") if isinstance(raw, dict) else None
     if isinstance(display, dict) and display.get("privacy_mode") is True:
         s.display.compact_mode = True  # "privacy mode" was renamed to compact mode
     llm = raw.get("llm") if isinstance(raw, dict) else None
-    if isinstance(llm, dict) and "prompts" not in llm:
-        # Before saved prompts there was one prompt: keep a customized one as the current.
-        text = s.llm.system_prompt.strip()
-        if text and text != DEFAULT_SYSTEM_PROMPT.strip():
-            s.llm.prompts = [{"name": MIGRATED_PROMPT_NAME, "text": s.llm.system_prompt},
-                             *default_prompts()]
-            s.llm.current_prompt = MIGRATED_PROMPT_NAME
+    if isinstance(llm, dict):
+        _migrate_system_prompts(s.llm, llm)
     s.schema_version = SCHEMA_VERSION
 
 

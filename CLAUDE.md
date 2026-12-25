@@ -60,7 +60,7 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
   - `gemini.py`: Gemini's OpenAI-compatible endpoint (`reasoning_effort` minimal/low). A
     "location is not supported" answer maps to `ErrorKind.REGION`.
   - `worker.py`: runs one streaming request at a time; clients are cached per `Endpoint`.
-  - `context.py`: builds the messages from the transcript.
+  - `context.py`: builds the messages from the current saved prompt and the transcript.
   - `summary.py`: the summary at the top of a saved interview.
 - `core/`
   - `transcript.py`: the in-memory transcript, the single source of truth.
@@ -72,6 +72,8 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
   - `usage.py`: daily cost log per service (`usage.json` version 2: DeepSeek, Claude, Gemini
     in tokens, Deepgram in seconds of audio), plus every price table.
   - `library.py`: the saved-interview index.
+  - `documents.py`: the text of an uploaded résumé (PDF through `pypdf`, .docx through the
+    standard library).
   - `export.py`: Markdown output.
   - `logging_setup.py`: redacts secrets.
   - `single_instance.py`: a second launch only activates the first window.
@@ -104,7 +106,7 @@ Data lives in two places:
   docs or commits. The log redaction covers `sk-…` (DeepSeek and Claude), `AIza…` (Gemini),
   `Bearer …` and Deepgram's `Token …` header.
 - Logs record events, status codes and counts only. They never contain transcript, answer,
-  prompt, summary or balance text, or saved file names or paths.
+  prompt, résumé, job description, summary or balance text, or saved file names or paths.
 - `usage.json` and `interviews.json` hold counts, seconds, costs, dates and paths. They hold
   no text.
 
@@ -120,8 +122,10 @@ Data lives in two places:
   `resettable = False` or `reset_hint` as needed.
 - **Page width:** pages must fit the minimum panel width.
   `test_settings_pages_fit_the_minimum_panel_width` checks this.
-- **Prompts:** saved prompts are `llm.prompts` plus `llm.current_prompt`. `llm.system_prompt`
-  is always derived from them by `normalize_prompts`, so don't set it on its own.
+- **Prompts:** the system prompt is fixed (`SYSTEM_PROMPT` in `defaults.py`). What varies is the
+  user message: `llm.prompts` plus `llm.current_prompt`. A saved prompt has a name, a job
+  description, a résumé and a proposal, each with a `use_…` value (off = kept, not sent).
+  `llm/context.py` builds the message; the UI doesn't show it.
 
 ### Threads
 

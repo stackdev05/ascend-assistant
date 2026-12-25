@@ -6,6 +6,7 @@ from PySide6.QtGui import QGuiApplication
 from ascend_assistant.app import App
 from ascend_assistant.config import secrets
 from ascend_assistant.config import settings as sm
+from ascend_assistant.config.defaults import SYSTEM_PROMPT
 from ascend_assistant.core.health import Status
 from ascend_assistant.ui.main_window import MainWindow
 from ascend_assistant.ui.settings_panel import (
@@ -180,12 +181,12 @@ def test_settings_panel_saves_prompt(qtbot, qapp, tmp_path):
     qtbot.addWidget(panel)
     panel.saved.connect(app._on_settings_saved)
     prompt = next(s for s in panel.sections if isinstance(s, PromptSection))
-    prompt.editor.setPlainText("Answer like a senior engineer.")
+    prompt.editors["resume"].setPlainText("A senior engineer.")
     panel.resize(800, 700)
     panel._save()
-    assert app.settings.llm.system_prompt == "Answer like a senior engineer."
+    assert app.settings.llm.prompts[0]["resume"] == "A senior engineer."
     saved = sm.load(path)
-    assert saved.llm.system_prompt == "Answer like a senior engineer."
+    assert saved.llm.prompts[0]["resume"] == "A senior engineer."
     assert saved.window.settings_panel_size == [800, 700]
 
 
@@ -236,12 +237,12 @@ def test_saved_device_not_connected_is_kept_in_list(qtbot):
 def test_settings_panel_cancel_does_not_change(qtbot, qapp, tmp_path):
     app = App(qapp, sm.Settings(), tmp_path / "s.json")
     qtbot.addWidget(app.window)
-    before = app.settings.llm.system_prompt
     panel = SettingsPanel(app.settings, app.window)
     qtbot.addWidget(panel)
-    next(s for s in panel.sections if isinstance(s, PromptSection)).editor.setPlainText("x")
+    prompt = next(s for s in panel.sections if isinstance(s, PromptSection))
+    prompt.editors["resume"].setPlainText("x")
     panel.reject()
-    assert app.settings.llm.system_prompt == before
+    assert app.settings.llm.prompts == sm.default_prompts()
 
 
 def _service(model=None):
@@ -423,7 +424,7 @@ def test_suggest_streams_answer_from_transcript(qtbot, qapp, tmp_path, memory_ke
     assert app.window.answer.plain_text() == "**Strength:** I simplify hard problems."
     req = sdk.requests[0]
     assert req["model"] == "deepseek-flash"
-    assert req["messages"][0]["content"] == app.settings.llm.system_prompt
+    assert req["messages"][0]["content"] == SYSTEM_PROMPT
     assert "Interviewer: What is your biggest strength?" in req["messages"][1]["content"]
     assert req["extra_body"] == {"thinking": {"type": "disabled"}}  # fast path by default
     assert req["temperature"] == app.settings.llm.temperature

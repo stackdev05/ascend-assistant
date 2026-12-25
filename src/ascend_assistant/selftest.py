@@ -83,6 +83,32 @@ def _check_settings() -> tuple[str, str]:
     return OK, f"settings readable ({paths.settings_file()}); ASR model {s.asr.model}"
 
 
+def _check_documents() -> tuple[str, str]:
+    import tempfile
+    import zipfile
+
+    from PySide6.QtGui import QPainter, QPdfWriter
+    from PySide6.QtWidgets import QApplication
+
+    from .core.documents import extract_text
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841 - fonts need it
+    with tempfile.TemporaryDirectory() as folder:
+        pdf, docx = Path(folder) / "t.pdf", Path(folder) / "t.docx"
+        writer = QPdfWriter(str(pdf))  # must outlive the painter
+        painter = QPainter(writer)
+        painter.drawText(500, 500, "Resume")
+        painter.end()
+        with zipfile.ZipFile(docx, "w") as z:
+            z.writestr("_rels/.rels", "<Relationships/>")
+            z.writestr("word/document.xml", "<w:document xmlns:w='w'><w:p><w:r><w:t>Resume"
+                                            "</w:t></w:r></w:p></w:document>")
+        for path in (pdf, docx):
+            if extract_text(path) != "Resume":
+                return FAIL, f"a test {path.suffix} file was not read correctly"
+    return OK, "PDF and Word files can be read"
+
+
 def _check_keyring() -> tuple[str, str]:
     import keyring
 
@@ -181,6 +207,7 @@ CHECKS: list[tuple[str, Callable[[], tuple[str, str]]]] = [
     ("qt", _check_qt),
     ("capture", _check_capture),
     ("settings", _check_settings),
+    ("documents", _check_documents),
     ("keyring", _check_keyring),
     ("vad", _check_vad),
     ("whisper", _check_whisper),
