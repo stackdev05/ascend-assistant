@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QEnterEvent, QGuiApplication, QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from ..config.defaults import APP_DISPLAY_NAME
 from ..core.health import HealthReport
+from ..core.taskbar import keep_button_removed
 from . import icons
 from .widgets.answer_view import AnswerView
 from .widgets.level_meter import LevelMeter
@@ -119,6 +120,7 @@ class MainWindow(QMainWindow):
     settings_requested = Signal()
     save_requested = Signal()
     closing = Signal()
+    _taskbar_button = True  # native messages arrive before __init__ is done
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -306,6 +308,19 @@ class MainWindow(QMainWindow):
         # and once more after the new window size has been laid out
         QTimer.singleShot(0, self, self._restore_panes)
 
+    @property
+    def taskbar_button(self) -> bool:
+        return self._taskbar_button
+
+    def set_taskbar_button(self, visible: bool) -> None:
+        """Show or remove the taskbar button. Without one, minimizing hides the window."""
+        if visible == self._taskbar_button:
+            return
+        self._taskbar_button = visible
+        if self.isVisible():
+            self.hide()  # the taskbar only looks when a window is shown
+            self.show()
+
     # --- persistence --------------------------------------------------------------------------
     def geometry_b64(self) -> str:
         return bytes(self.saveGeometry().toBase64().data()).decode()
@@ -444,6 +459,18 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
         self._place_grip()
+
+    def nativeEvent(self, event_type, message):  # noqa: N802 - Qt override
+        if not self._taskbar_button:
+            keep_button_removed(int(message))
+        return super().nativeEvent(event_type, message)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if (event.type() == QEvent.Type.WindowStateChange and self.isMinimized()
+                and not self._taskbar_button):
+            # Nothing to restore it from (Windows would leave a small title bar on the desktop)
+            QTimer.singleShot(0, self, self.hide)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         # The app may stop the close (e.g. "Save this interview?" -> Cancel).

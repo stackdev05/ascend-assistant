@@ -66,6 +66,9 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
   - `transcript.py`: the in-memory transcript, the single source of truth.
   - `hotkeys.py`: Win32 `RegisterHotKey` with no keyboard hook.
   - `health.py`: the status model.
+  - `taskbar.py`: removes the main window's taskbar button (a hidden owner window).
+  - `capture_protection.py`: hides every app window from screen capture while
+    `display.hide_from_capture` is on (Win32 `SetWindowDisplayAffinity`).
   - `usage.py`: daily cost log per service (`usage.json` version 2: DeepSeek, Claude, Gemini
     in tokens, Deepgram in seconds of audio), plus every price table.
   - `library.py`: the saved-interview index.
@@ -134,6 +137,10 @@ widget from a worker thread.
 - **Icons:** Lucide SVGs (ISC license), copied into `assets/icons` in the same format.
   `--self-test` counts them.
 - **Action bar:** 34×34 icon-only buttons, each with a tooltip.
+- **Hide from screen capture:** off by default. `CaptureProtection` covers new windows by
+  itself, so don't call `SetWindowDisplayAffinity` anywhere else. Never tell the user it hides
+  the app from everything. The same setting removes the taskbar button; minimizing then hides
+  the window, and the hotkey or a second launch brings it back.
 - **Speaker labels:** "You" and "Interviewer" everywhere: the transcript view, the LLM context
   and saved files.
 
@@ -179,7 +186,6 @@ Don't stop processes you didn't start. The developer's own copy of the app may b
 
 ### Decisions already made (don't propose these again)
 
-- Hiding the window from screen capture: declined.
 - A startup agreement dialog: not wanted.
 - A second settings window: no. All configuration stays in the one Settings panel.
 

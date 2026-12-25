@@ -28,6 +28,11 @@ Nothing else needs installing: the Visual C++ runtime and all libraries are insi
 Change them in **Settings → Hotkeys**; a combination another app already uses is marked red.
 
 - **⤡ Compact** (top right) switches to a small window that stays on top of other apps. It shows the answer and the last few transcript lines. Drag it by its header, resize it from the bottom-right corner, and set its opacity in **Settings → Display**. Each mode remembers its own size and position.
+- **Settings → Display → Hide from screen capture and the taskbar** (off by default) leaves the app out of screenshots, recordings and screen sharing, while you still see it on your own screen. It also removes the taskbar button. It needs Windows 10 version 2004 or later.
+  - It works with tools that respect this Windows setting. It can't stop a camera, capture hardware or special capture drivers, so test it with the tool you use.
+  - Without a taskbar button, bring back a minimized window with Ctrl+Shift+H, or by starting the app again.
+  - The app can still appear in Alt+Tab, and it always shows in Task Manager.
+  - Some interviews and exams don't allow assistance tools. Following their rules is up to you.
 - Pick the microphone and the call audio device in **Settings → Audio**. "Call audio" is the speakers or headset the call plays through.
 - Use headphones during calls. Without them the mic also hears the interviewer from your speakers; the app drops those echo lines, but headphones are more reliable.
 - **Settings → Transcription** lists the two engines. Select one to see its settings, then click **Set as current** (or double-click it):

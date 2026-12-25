@@ -57,6 +57,24 @@ def _check_qt() -> tuple[str, str]:
                 f"panel ({sections} sections)")
 
 
+def _check_capture() -> tuple[str, str]:
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from .core import capture_protection as cp
+
+    if not cp.is_supported():
+        return WARN, "hiding from screen capture needs Windows 10 version 2004 or later"
+    app = QApplication.instance() or QApplication([])  # noqa: F841 - must outlive the window
+    window = QWidget()  # gets a native window, never shown
+    hwnd = int(window.winId())
+    err = cp.set_window_excluded(hwnd, True)
+    excluded = cp.is_window_excluded(hwnd)
+    window.deleteLater()
+    if err or not excluded:
+        return WARN, f"Windows refused to hide a window from screen capture (error {err})"
+    return OK, "windows can be hidden from screen capture"
+
+
 def _check_settings() -> tuple[str, str]:
     from .config import paths
     from .config import settings as sm
@@ -161,6 +179,7 @@ def _check_hotkeys() -> tuple[str, str]:
 
 CHECKS: list[tuple[str, Callable[[], tuple[str, str]]]] = [
     ("qt", _check_qt),
+    ("capture", _check_capture),
     ("settings", _check_settings),
     ("keyring", _check_keyring),
     ("vad", _check_vad),

@@ -1947,6 +1947,12 @@ class DisplaySection(Section):
         self.opacity_lbl.setMinimumWidth(self.opacity_lbl.fontMetrics().horizontalAdvance("100%")
                                          + 4)
         self.opacity.valueChanged.connect(lambda v: self.opacity_lbl.setText(f"{v}%"))
+        self.hide_capture = QCheckBox("Hide from screen capture and the taskbar")
+        self.hide_capture.setToolTip(
+            "You still see the app, but screenshots, recordings and screen sharing leave it "
+            "out. Works with tools that respect this Windows setting; it can't stop a camera "
+            "or special capture hardware.\n\nThe taskbar button goes away too. If you minimize "
+            "the window, bring it back with the Show / minimize hotkey, or start the app again.")
         opacity_row = QHBoxLayout()
         opacity_row.addWidget(self.opacity, 1)
         opacity_row.addWidget(self.opacity_lbl)
@@ -1959,6 +1965,7 @@ class DisplaySection(Section):
         grid.addWidget(self.compact, 4, 0, 1, 2)
         grid.addWidget(QLabel("Compact opacity"), 5, 0)
         grid.addLayout(opacity_row, 5, 1)
+        grid.addWidget(self.hide_capture, 6, 0, 1, 2)
         lay.addLayout(grid)
 
     def load(self, settings: Settings) -> None:
@@ -1970,6 +1977,7 @@ class DisplaySection(Section):
         self.compact.setChecked(d.compact_mode)
         self.opacity.setValue(round(d.opacity * 100))
         self.opacity_lbl.setText(f"{self.opacity.value()}%")
+        self.hide_capture.setChecked(d.hide_from_capture)
 
     def apply(self, settings: Settings) -> None:
         d = settings.display
@@ -1979,6 +1987,7 @@ class DisplaySection(Section):
         d.show_action_buttons = self.action_buttons.isChecked()
         d.compact_mode = self.compact.isChecked()
         d.opacity = self.opacity.value() / 100
+        d.hide_from_capture = self.hide_capture.isChecked()
 
     def reset_defaults(self) -> None:
         self.load(Settings())

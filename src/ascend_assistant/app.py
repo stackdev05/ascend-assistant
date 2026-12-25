@@ -17,6 +17,7 @@ from .config import settings as settings_mod
 from .config.defaults import APP_DISPLAY_NAME
 from .config.settings import Settings, engine_label, llm_model
 from .core import export
+from .core.capture_protection import CaptureProtection
 from .core.health import SOURCE_LABELS, HealthInputs, HealthMonitor
 from .core.hotkeys import HotkeyManager, describe
 from .core.library import InterviewLibrary
@@ -73,7 +74,14 @@ class App(QObject):
         self._mode_rects: dict[bool, QRect] = {}
 
         apply_theme(qapp)
+        # Before the first window, so that it is never shown unprotected. Queued: a failure is
+        # found while a window is being created, too early for a message box.
+        self.capture_protection = CaptureProtection(self)
+        self.capture_protection.failed.connect(self._show_capture_warning,
+                                               Qt.ConnectionType.QueuedConnection)
+        self.capture_protection.set_enabled(settings.display.hide_from_capture)
         self.window = MainWindow()
+        self.window.set_taskbar_button(not settings.display.hide_from_capture)
         self.window.restore_splitter_b64(settings.window.splitter)
         self.window.set_compact_transcript_height(settings.window.compact_transcript_height)
         self._apply_display_content(settings)
@@ -147,6 +155,7 @@ class App(QObject):
         self.llm.cancel()
         self.capture.stop()
         self.transcription.stop()
+        self.capture_protection.close()
 
     # --- hotkeys -----------------------------------------------------------------------------
     def _register_hotkeys(self) -> None:
@@ -175,11 +184,11 @@ class App(QObject):
             handler()
 
     def toggle_window(self) -> None:
-        """Ctrl+Shift+H: minimize if visible, otherwise bring back. Listening continues."""
+        """Ctrl+Shift+H: put away if visible, otherwise bring back. Listening continues."""
         w = self.window
         if w.isVisible() and not w.isMinimized():
-            if w.compact:
-                w.hide()  # frameless tool-like window: hiding is instant and leaves no button
+            if w.compact or not w.taskbar_button:
+                w.hide()  # instant, and leaves no button
             else:
                 w.showMinimized()
         else:
@@ -513,6 +522,8 @@ class App(QObject):
         old_hotkeys = dict(self.settings.hotkeys)
         self.settings = new
         self._apply_display_content(new)
+        self.capture_protection.set_enabled(new.display.hide_from_capture)  # before any re-show
+        self.window.set_taskbar_button(not new.display.hide_from_capture)
         # on-top / opacity / compact
         self._apply_window_mode(restore_geometry=compact_changed)
         self.capture.apply_settings(new.audio)
@@ -525,6 +536,12 @@ class App(QObject):
         self._has_key = current[1] is not None
         self.save_settings()
         self.refresh_health()
+
+    def _show_capture_warning(self, why: str) -> None:
+        QMessageBox.warning(QApplication.activeModalWidget() or self.window, APP_DISPLAY_NAME,
+                            f"Hide from screen capture isn't fully working: {why}."
+                            "\n\nThe app may be visible in screenshots, recordings and screen "
+                            "sharing.")
 
     def save_settings(self) -> None:
         self._store_geometry()

@@ -138,6 +138,7 @@ class DisplaySettings:
     compact_mode: bool = False
     show_timestamps: bool = True  # time at the start of each transcript turn
     show_action_buttons: bool = True  # bottom bar (Suggest, Regenerate, Copy, Clear, Pause)
+    hide_from_capture: bool = False  # out of screenshots, screen sharing and the taskbar
 
 
 @dataclass
