@@ -5,8 +5,8 @@
 - <bugs the user would have noticed; leave the section out if none>
 
 ## Download and run
-1. Download **InterviewAssistant-<version>-win64.zip** below and unzip it anywhere.
-2. Run `InterviewAssistant\InterviewAssistant.exe`.
+1. Download **AscendAssistant-<version>-win64.zip** below and unzip it anywhere.
+2. Run `AscendAssistant\AscendAssistant.exe`.
 3. Open Settings → API and paste your DeepSeek API key. It is stored in Windows Credential Manager.
 
 Settings and saved interviews from an earlier version are kept. The exe is not code-signed, so Windows SmartScreen may warn the first time: choose **More info → Run anyway**.

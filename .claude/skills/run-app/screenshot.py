@@ -1,4 +1,4 @@
-"""Screenshots of Interview Assistant with sample data: no audio, models, API key or network.
+"""Screenshots of Ascend Assistant with sample data: no audio, models, API key or network.
 
     python .claude/skills/run-app/screenshot.py OUT_DIR [targets...] [--size WxH]
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
-_tmp = tempfile.mkdtemp(prefix="ia-shots-")
+_tmp = tempfile.mkdtemp(prefix="ascend-shots-")
 os.environ["APPDATA"] = os.path.join(_tmp, "roaming")
 os.environ["LOCALAPPDATA"] = os.path.join(_tmp, "local")
 
@@ -31,10 +31,10 @@ from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 keyring.set_keyring(null.Keyring())  # no key -> no balance request, nothing from the vault
 
-from interview_assistant.config import settings as sm  # noqa: E402
-from interview_assistant.ui.main_window import MainWindow  # noqa: E402
-from interview_assistant.ui.settings_panel import SettingsPanel  # noqa: E402
-from interview_assistant.ui.theme import apply_theme  # noqa: E402
+from ascend_assistant.config import settings as sm  # noqa: E402
+from ascend_assistant.ui.main_window import MainWindow  # noqa: E402
+from ascend_assistant.ui.settings_panel import SettingsPanel  # noqa: E402
+from ascend_assistant.ui.theme import apply_theme  # noqa: E402
 
 SAMPLE_LINES = [
     ("loopback", 0, "Thanks for joining. Could you walk me through a project you're proud of?"),

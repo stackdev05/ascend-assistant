@@ -1,7 +1,7 @@
 import sys
 
-from interview_assistant import selftest
-from interview_assistant.config import paths
+from ascend_assistant import selftest
+from ascend_assistant.config import paths
 
 
 def test_report_passes_with_warnings_and_fails_on_failure(tmp_path, monkeypatch):
@@ -31,7 +31,7 @@ def test_qt_check_builds_the_ui_offscreen(qapp):
 
 
 def test_bundled_models_folder_is_used_only_by_the_frozen_exe(tmp_path, monkeypatch):
-    exe = tmp_path / "InterviewAssistant.exe"
+    exe = tmp_path / "AscendAssistant.exe"
     (tmp_path / "models").mkdir()
     monkeypatch.setattr(sys, "executable", str(exe))
     assert paths.models_dir() != tmp_path / "models"  # running from source

@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from interview_assistant.audio.vad import FRAME, FRAME_S, EndpointConfig, Endpointer, SileroVad
+from ascend_assistant.audio.vad import FRAME, FRAME_S, EndpointConfig, Endpointer, SileroVad
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "question_en.wav"
 

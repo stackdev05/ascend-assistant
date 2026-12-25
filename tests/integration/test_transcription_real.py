@@ -1,6 +1,6 @@
 """Real Silero VAD + real Whisper on the fixture WAV (no audio hardware needed).
 
-Uses the models already downloaded to %LOCALAPPDATA%\\InterviewAssistant\\models; skipped
+Uses the models already downloaded to %LOCALAPPDATA%\\AscendAssistant\\models; skipped
 when they are not there (CI, fresh machine). Run scripts/env_check.py once to download.
 """
 
@@ -13,13 +13,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from interview_assistant.asr.filters import normalize
-from interview_assistant.asr.model_manager import ModelState
-from interview_assistant.asr.service import TranscriptionService
-from interview_assistant.config.settings import AsrSettings
+from ascend_assistant.asr.filters import normalize
+from ascend_assistant.asr.model_manager import ModelState
+from ascend_assistant.asr.service import TranscriptionService
+from ascend_assistant.config.settings import AsrSettings
 
 # Captured at import time: the autouse fixture later points LOCALAPPDATA at a temp folder.
-REAL_MODELS = Path(os.environ.get("LOCALAPPDATA", "")) / "InterviewAssistant" / "models"
+REAL_MODELS = Path(os.environ.get("LOCALAPPDATA", "")) / "AscendAssistant" / "models"
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "question_en.wav"
 FIXTURE_TEXT = (
     "Can you tell me about a time when you had to solve a difficult technical problem "

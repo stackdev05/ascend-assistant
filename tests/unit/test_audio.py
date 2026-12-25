@@ -3,11 +3,11 @@ import time
 import numpy as np
 import pytest
 
-from interview_assistant.audio import capture as cap_mod
-from interview_assistant.audio import devices
-from interview_assistant.audio.capture import AudioCapture, SourceState
-from interview_assistant.audio.dsp import Resampler, rms_dbfs, to_mono
-from interview_assistant.config.settings import AudioSettings
+from ascend_assistant.audio import capture as cap_mod
+from ascend_assistant.audio import devices
+from ascend_assistant.audio.capture import AudioCapture, SourceState
+from ascend_assistant.audio.dsp import Resampler, rms_dbfs, to_mono
+from ascend_assistant.config.settings import AudioSettings
 from tests.fakes import World, device
 
 
@@ -195,8 +195,8 @@ def test_keepalive_disabled(qapp):
 
 
 # --- following Windows device changes -------------------------------------------------------
-from interview_assistant.audio.capture import SourceStatus, refresh_reason  # noqa: E402
-from interview_assistant.audio.endpoints import EndpointSnapshot  # noqa: E402
+from ascend_assistant.audio.capture import SourceStatus, refresh_reason  # noqa: E402
+from ascend_assistant.audio.endpoints import EndpointSnapshot  # noqa: E402
 from tests.fakes import FakeProbe  # noqa: E402
 
 SNAP = EndpointSnapshot(("spk",), ("mic",), frozenset({"spk", "mic"}))

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-APP_NAME = "InterviewAssistant"
-APP_DISPLAY_NAME = "Interview Assistant"
+APP_NAME = "AscendAssistant"
+APP_DISPLAY_NAME = "Ascend Assistant"
 
-KEYRING_SERVICE = "InterviewAssistant"
+KEYRING_SERVICE = "AscendAssistant"
 KEYRING_API_KEY_USER = "deepseek_api_key"
 KEYRING_DEEPGRAM_KEY_USER = "deepgram_api_key"
 KEYRING_CLAUDE_KEY_USER = "anthropic_api_key"

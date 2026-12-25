@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from interview_assistant.core.transcript import Segment, TranscriptStore
+from ascend_assistant.core.transcript import Segment, TranscriptStore
 
 
 def test_late_line_is_stored_in_speech_order():

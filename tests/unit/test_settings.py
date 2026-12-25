@@ -2,14 +2,14 @@ import json
 
 import pytest
 
-from interview_assistant.config import paths
-from interview_assistant.config import settings as sm
-from interview_assistant.config.defaults import DEFAULT_HOTKEYS, DEFAULT_LLM_MODEL
+from ascend_assistant.config import paths
+from ascend_assistant.config import settings as sm
+from ascend_assistant.config.defaults import DEFAULT_HOTKEYS, DEFAULT_LLM_MODEL
 
 
 def test_paths_follow_env(tmp_path):
-    assert paths.settings_file() == tmp_path / "roaming" / "InterviewAssistant" / "settings.json"
-    assert paths.models_dir() == tmp_path / "local" / "InterviewAssistant" / "models"
+    assert paths.settings_file() == tmp_path / "roaming" / "AscendAssistant" / "settings.json"
+    assert paths.models_dir() == tmp_path / "local" / "AscendAssistant" / "models"
 
 
 def test_missing_file_gives_defaults(tmp_path):
@@ -106,7 +106,7 @@ def test_thinking_is_off_by_default_and_round_trips(tmp_path):
 
 
 def test_api_key_is_never_written_to_settings(tmp_path, memory_keyring):
-    from interview_assistant.config import secrets
+    from ascend_assistant.config import secrets
 
     secrets.set_api_key("sk-fake0000test1111beef")
     p = tmp_path / "s.json"

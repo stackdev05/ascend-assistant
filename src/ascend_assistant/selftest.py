@@ -174,7 +174,7 @@ CHECKS: list[tuple[str, Callable[[], tuple[str, str]]]] = [
 def run(report: Path | None = None) -> int:
     from . import __version__
 
-    lines = [f"Interview Assistant {__version__} self-test"]
+    lines = [f"Ascend Assistant {__version__} self-test"]
     failed = False
     for name, check in CHECKS:
         try:

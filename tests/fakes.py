@@ -98,7 +98,7 @@ class FakeProbe:
     """Endpoint watcher stand-in: tests set ``snap`` to simulate Windows device changes."""
 
     def __init__(self) -> None:
-        from interview_assistant.audio.endpoints import EndpointSnapshot
+        from ascend_assistant.audio.endpoints import EndpointSnapshot
 
         self.snap = EndpointSnapshot(("spk",), ("mic",), frozenset({"spk", "mic"}))
         self.closed = False
@@ -194,7 +194,7 @@ def ready_manager(model=None):
     """A ModelManager whose 'download' and load are instant and return ``model``."""
     from pathlib import Path
 
-    from interview_assistant.asr.model_manager import ModelManager
+    from ascend_assistant.asr.model_manager import ModelManager
 
     model = model or FakeModel()
     loads = []
@@ -306,8 +306,8 @@ class FakeSdk:
 
 def fake_client_factory(sdk: FakeSdk, created: list | None = None):
     """An LlmWorker client factory: every endpoint gets a DeepSeekClient on the fake SDK."""
-    from interview_assistant.config.defaults import DEEPSEEK_BASE_URL
-    from interview_assistant.llm.deepseek import DeepSeekClient
+    from ascend_assistant.config.defaults import DEEPSEEK_BASE_URL
+    from ascend_assistant.llm.deepseek import DeepSeekClient
 
     def factory(ep):
         if created is not None:

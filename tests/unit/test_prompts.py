@@ -3,9 +3,9 @@
 import pytest
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
-from interview_assistant.config import settings as sm
-from interview_assistant.config.defaults import DEFAULT_SYSTEM_PROMPT
-from interview_assistant.ui.settings_panel import PromptSection, SettingsPanel
+from ascend_assistant.config import settings as sm
+from ascend_assistant.config.defaults import DEFAULT_SYSTEM_PROMPT
+from ascend_assistant.ui.settings_panel import PromptSection, SettingsPanel
 
 
 def two_prompts() -> sm.Settings:
@@ -246,10 +246,10 @@ def test_long_names_do_not_widen_the_page(qtbot):
 def test_current_prompt_is_sent_and_saved(qtbot, qapp, tmp_path, memory_keyring):
     from datetime import datetime
 
-    from interview_assistant.app import App
-    from interview_assistant.asr.transcriber import Transcript
-    from interview_assistant.config import secrets
-    from interview_assistant.llm.worker import LlmWorker
+    from ascend_assistant.app import App
+    from ascend_assistant.asr.transcriber import Transcript
+    from ascend_assistant.config import secrets
+    from ascend_assistant.llm.worker import LlmWorker
     from tests.fakes import FakeSdk, fake_client_factory
     from tests.unit.test_ui import _service
 
@@ -276,7 +276,7 @@ def test_current_prompt_is_sent_and_saved(qtbot, qapp, tmp_path, memory_keyring)
 
 
 def test_cancel_discards_prompt_changes(qtbot, qapp, tmp_path, monkeypatch):
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json")
     qtbot.addWidget(app.window)

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- logo.svg simplified for small sizes. Source of the 16-32 px sizes in app.ico. -->
+  <defs>
+    <linearGradient id="s" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#5db84a"/><stop offset="1" stop-color="#9be05a"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="#13291d"/>
+  <g transform="translate(-4 34) scale(4.5)">
+    <path d="M44 13 Q56 -2 68 13 L104 80 H80 L56 36 L30 94 H5 Z" fill="#45b06f"/>
+    <path d="M8 94 C28 64 62 50 112 34 L102 52 C74 60 50 74 38 94 Z" fill="#13291d" stroke="#13291d" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M8 94 C28 64 62 50 112 34 L102 52 C74 60 50 74 38 94 Z" fill="url(#s)"/>
+    <path d="M65 48 H101 A8 8 0 0 1 109 56 V77 A8 8 0 0 1 101 85 H82 L68 99 V85 H65 A8 8 0 0 1 57 77 V56 A8 8 0 0 1 65 48 Z" fill="#13291d" stroke="#13291d" stroke-width="12" stroke-linejoin="round"/>
+    <path d="M65 48 H101 A8 8 0 0 1 109 56 V77 A8 8 0 0 1 101 85 H82 L68 99 V85 H65 A8 8 0 0 1 57 77 V56 A8 8 0 0 1 65 48 Z" fill="#fff"/>
+    <circle cx="69" cy="66.5" r="5" fill="#1e7d47"/>
+    <circle cx="83" cy="66.5" r="5" fill="#1e7d47"/>
+    <circle cx="97" cy="66.5" r="5" fill="#1e7d47"/>
+  </g>
+</svg>

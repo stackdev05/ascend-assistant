@@ -3,10 +3,10 @@ from dataclasses import replace
 
 import pytest
 
-from interview_assistant.asr.model_manager import ModelState, ModelStatus
-from interview_assistant.asr.service import TranscriptionStatus
-from interview_assistant.audio.capture import SourceState, SourceStatus
-from interview_assistant.core.health import HealthInputs, HealthMonitor, Status, evaluate
+from ascend_assistant.asr.model_manager import ModelState, ModelStatus
+from ascend_assistant.asr.service import TranscriptionStatus
+from ascend_assistant.audio.capture import SourceState, SourceStatus
+from ascend_assistant.core.health import HealthInputs, HealthMonitor, Status, evaluate
 
 RUNNING = SourceStatus(SourceState.RUNNING, "Jack Mic", last_frame_age=0.02)
 LOOP = SourceStatus(SourceState.RUNNING, "Speakers", last_frame_age=0.02)
@@ -100,7 +100,7 @@ def test_monitor_emits_only_on_change_and_logs_transitions(qtbot, caplog):
                         on_tick=lambda: ticks.append(1))
     seen = []
     mon.changed.connect(seen.append)
-    with caplog.at_level(logging.INFO, logger="interview_assistant.core.health"):
+    with caplog.at_level(logging.INFO, logger="ascend_assistant.core.health"):
         mon.refresh()
         mon.refresh()
         assert [r.status for r in seen] == [Status.INITIALIZING]

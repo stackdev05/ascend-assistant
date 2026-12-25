@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from interview_assistant.config import secrets
-from interview_assistant.config import settings as sm
-from interview_assistant.core import export
-from interview_assistant.core.transcript import Segment
-from interview_assistant.core.usage import (
+from ascend_assistant.config import secrets
+from ascend_assistant.config import settings as sm
+from ascend_assistant.core import export
+from ascend_assistant.core.transcript import Segment
+from ascend_assistant.core.usage import (
     CLAUDE,
     CLAUDE_PRICES,
     DEEPGRAM,
@@ -30,11 +30,11 @@ from interview_assistant.core.usage import (
     openai_counts,
     price_for,
 )
-from interview_assistant.llm.deepseek import DeepSeekClient
-from interview_assistant.llm.summary import SUMMARY_PROMPT, summary_messages, summary_request
-from interview_assistant.llm.worker import LlmWorker
-from interview_assistant.ui.settings_panel import SettingsPanel, UsageSection
-from interview_assistant.ui.widgets.usage_chart import (
+from ascend_assistant.llm.deepseek import DeepSeekClient
+from ascend_assistant.llm.summary import SUMMARY_PROMPT, summary_messages, summary_request
+from ascend_assistant.llm.worker import LlmWorker
+from ascend_assistant.ui.settings_panel import SettingsPanel, UsageSection
+from ascend_assistant.ui.widgets.usage_chart import (
     UsageChart,
     day_tooltip,
     format_minutes,
@@ -236,8 +236,8 @@ def test_cancelled_stream_reports_no_usage():
 
 
 def test_worker_emits_usage_with_the_model(qtbot):
-    from interview_assistant.llm.providers import Endpoint
-    from interview_assistant.llm.worker import AnswerRequest
+    from ascend_assistant.llm.providers import Endpoint
+    from ascend_assistant.llm.worker import AnswerRequest
 
     sdk = FakeSdk(["Short answer."], usage={"prompt": 400, "hit": 0, "completion": 20})
     worker = LlmWorker(fake_client_factory(sdk))
@@ -426,7 +426,7 @@ def test_summary_prompt_sections_and_long_transcripts_keep_the_end():
 
 # --- saving on close / clear -------------------------------------------------------------------
 def summary_app(qapp, tmp_path, sdk, monkeypatch, answer="save", path=None):
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json",
               llm=LlmWorker(fake_client_factory(sdk)), usage_log=UsageLog(tmp_path / "u.json"))
@@ -501,7 +501,7 @@ def test_no_key_saves_without_asking_deepseek(qtbot, qapp, tmp_path, monkeypatch
 
 
 def test_write_error_keeps_everything(qtbot, qapp, tmp_path, monkeypatch):
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     blocker = tmp_path / "file-not-folder"
     blocker.write_text("x", encoding="utf-8")
@@ -526,7 +526,7 @@ def test_no_prompt_when_off_or_empty(qtbot, qapp, tmp_path, monkeypatch):
 def test_choose_save_path_defaults(qtbot, qapp, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
 
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json", usage_log=UsageLog(tmp_path / "u.json"))
     qtbot.addWidget(app.window)
@@ -544,7 +544,7 @@ def test_choose_save_path_defaults(qtbot, qapp, tmp_path, monkeypatch):
 
 
 def test_saving_setting_round_trips_and_has_a_checkbox(qtbot, tmp_path):
-    from interview_assistant.ui.settings_panel import TranscriptionSection
+    from ascend_assistant.ui.settings_panel import TranscriptionSection
 
     s = sm.Settings()
     assert s.saving.ask_on_close is True
@@ -594,7 +594,7 @@ def test_save_button_saves_now_and_keeps_the_transcript(qtbot, qapp, tmp_path, m
 
 
 def test_save_with_nothing_transcribed_opens_no_dialog(qtbot, qapp, tmp_path, monkeypatch):
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json", usage_log=UsageLog(tmp_path / "u.json"))
     qtbot.addWidget(app.window)
@@ -614,7 +614,7 @@ def test_clearing_forgets_the_saved_state(qtbot, qapp, tmp_path, monkeypatch):
 
 
 def test_save_hotkey_action_and_default(qtbot, qapp, tmp_path, monkeypatch):
-    from interview_assistant.config.defaults import DEFAULT_HOTKEYS, HOTKEY_LABELS
+    from ascend_assistant.config.defaults import DEFAULT_HOTKEYS, HOTKEY_LABELS
 
     assert DEFAULT_HOTKEYS["save_interview"] == "Ctrl+Shift+D"
     assert "save_interview" in HOTKEY_LABELS
@@ -631,7 +631,7 @@ def test_save_hotkey_action_and_default(qtbot, qapp, tmp_path, monkeypatch):
 
 
 def test_hotkeys_page_has_the_save_row(qtbot):
-    from interview_assistant.ui.settings_panel import HotkeysSection
+    from ascend_assistant.ui.settings_panel import HotkeysSection
 
     sec = HotkeysSection()
     qtbot.addWidget(sec)

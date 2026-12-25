@@ -12,14 +12,14 @@ import httpx2
 import openai
 import pytest
 
-from interview_assistant.config import secrets
-from interview_assistant.config import settings as sm
-from interview_assistant.core.logging_setup import redact
-from interview_assistant.llm.claude import EXHAUSTED, FALLBACK_BETA, REFUSED, ClaudeClient
-from interview_assistant.llm.deepseek import DeepSeekClient
-from interview_assistant.llm.errors import ErrorKind, LlmError, message
-from interview_assistant.llm.gemini import GEMINI_BASE_URL, GeminiClient
-from interview_assistant.llm.providers import PROVIDERS, Endpoint, make_client, provider
+from ascend_assistant.config import secrets
+from ascend_assistant.config import settings as sm
+from ascend_assistant.core.logging_setup import redact
+from ascend_assistant.llm.claude import EXHAUSTED, FALLBACK_BETA, REFUSED, ClaudeClient
+from ascend_assistant.llm.deepseek import DeepSeekClient
+from ascend_assistant.llm.errors import ErrorKind, LlmError, message
+from ascend_assistant.llm.gemini import GEMINI_BASE_URL, GeminiClient
+from ascend_assistant.llm.providers import PROVIDERS, Endpoint, make_client, provider
 from tests.fakes import FakeSdk
 
 MESSAGES = [{"role": "system", "content": "You are my interview coach."},
@@ -284,9 +284,9 @@ def recording_factory(sdk, endpoints):
 
 
 def provider_app(qapp, tmp_path, sdk, endpoints, monkeypatch, provider_id, model_field, model):
-    from interview_assistant.app import App
-    from interview_assistant.core.usage import UsageLog
-    from interview_assistant.llm.worker import LlmWorker
+    from ascend_assistant.app import App
+    from ascend_assistant.core.usage import UsageLog
+    from ascend_assistant.llm.worker import LlmWorker
     from tests.unit.test_usage_and_saving import INTERVIEW
 
     s = sm.Settings()
@@ -353,8 +353,8 @@ class FakeClient:
 
 
 def api_section(qtbot, endpoints):
-    from interview_assistant.llm.worker import LlmWorker
-    from interview_assistant.ui.settings_panel import ApiSection
+    from ascend_assistant.llm.worker import LlmWorker
+    from ascend_assistant.ui.settings_panel import ApiSection
 
     def factory(ep):
         endpoints.append(ep)

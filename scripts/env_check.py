@@ -1,4 +1,4 @@
-"""Environment / hardware / model sanity check for Interview Assistant.
+"""Environment / hardware / model sanity check for Ascend Assistant.
 
 Usage:
     .venv\\Scripts\\python scripts\\env_check.py [--seconds 3] [--tone] [--skip-model]
@@ -33,7 +33,7 @@ FIXTURE_TEXT = (
     "under a tight deadline? What was your approach, and what did you learn from it?"
 )
 MODELS_DIR = (
-    Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "InterviewAssistant" / "models"
+    Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AscendAssistant" / "models"
 )
 PACKAGES = [
     "PySide6-Essentials",

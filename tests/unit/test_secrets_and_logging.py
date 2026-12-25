@@ -1,8 +1,8 @@
 import logging
 
-from interview_assistant.config import secrets
-from interview_assistant.config.defaults import KEYRING_API_KEY_USER, KEYRING_SERVICE
-from interview_assistant.core.logging_setup import redact, setup_logging
+from ascend_assistant.config import secrets
+from ascend_assistant.config.defaults import KEYRING_API_KEY_USER, KEYRING_SERVICE
+from ascend_assistant.core.logging_setup import redact, setup_logging
 
 
 def test_api_key_roundtrip(memory_keyring):

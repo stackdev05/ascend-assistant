@@ -1,6 +1,6 @@
 ---
 name: run-app
-description: Run Interview Assistant from source, or screenshot its windows and Settings pages, without touching the developer's real settings, usage log or saved interviews. Use to see a UI change, check a layout at a given size, or try the real app (audio, transcription, DeepSeek) after a change.
+description: Run Ascend Assistant from source, or screenshot its windows and Settings pages, without touching the developer's real settings, usage log or saved interviews. Use to see a UI change, check a layout at a given size, or try the real app (audio, transcription, DeepSeek) after a change.
 ---
 
 # Run the app or screenshot it
@@ -45,14 +45,14 @@ powershell -ExecutionPolicy Bypass -File .claude\skills\run-app\run_temp.ps1 [-K
 ```
 
 - **Data folder:** settings, logs, `usage.json` and `interviews.json` go to
-  `%TEMP%\ia-run-<time>`. The Whisper models already downloaded are reused through a junction,
+  `%TEMP%\ascend-run-<time>`. The Whisper models already downloaded are reused through a junction,
   so nothing is downloaded again.
 - **API key:** read from Credential Manager as usual. Real DeepSeek calls cost real money, so
   only trigger them when the task needs it.
 - **Blocking:** the window stays open until it is closed. Start the script with
   `run_in_background`, and tell the developer what to try in the window.
 - **Cleanup:** the data folder is deleted on exit, unless `-KeepData` is given. Then the logs
-  are in `<data folder>\local\InterviewAssistant\logs`.
+  are in `<data folder>\local\AscendAssistant\logs`.
 - **Another copy running:** the script refuses to start (exit code 2) when another copy of the
   app is running, whether the exe or one started from source. A second launch would only bring
   that window to the front. The developer often keeps their own copy open, and it holds the
@@ -60,6 +60,6 @@ powershell -ExecutionPolicy Bypass -File .claude\skills\run-app\run_temp.ps1 [-K
 
 ## Don't
 
-- Run `python -m interview_assistant` directly for testing. It uses the developer's real
+- Run `python -m ascend_assistant` directly for testing. It uses the developer's real
   settings, usage log and interview list.
 - Put screenshots or data folders inside the repo.

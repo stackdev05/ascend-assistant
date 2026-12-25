@@ -143,7 +143,7 @@ class DeepgramClient:
         self.model = model
         self._http = httpx.Client(
             base_url=base_url, timeout=timeout, transport=transport,
-            headers={"Authorization": f"Token {key}", "User-Agent": "interview-assistant"})
+            headers={"Authorization": f"Token {key}", "User-Agent": "ascend-assistant"})
 
     def _call(self, method: str, url: str, **kw) -> httpx.Response:
         try:

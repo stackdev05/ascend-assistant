@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from interview_assistant.llm.deepseek import DeepSeekClient, ErrorKind, LlmError
+from ascend_assistant.llm.deepseek import DeepSeekClient, ErrorKind, LlmError
 
 WORDS = ["Situation: ", "our ", "release ", "was ", "blocked. ", "Action: ", "I ", "split ",
          "the ", "work."]

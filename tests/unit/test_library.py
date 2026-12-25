@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
-from interview_assistant.config import settings as sm
-from interview_assistant.core.library import InterviewLibrary, LibraryError
-from interview_assistant.core.transcript import Segment
-from interview_assistant.ui import interview_viewer
-from interview_assistant.ui.settings_panel import InterviewsSection, SettingsPanel
+from ascend_assistant.config import settings as sm
+from ascend_assistant.core.library import InterviewLibrary, LibraryError
+from ascend_assistant.core.transcript import Segment
+from ascend_assistant.ui import interview_viewer
+from ascend_assistant.ui.settings_panel import InterviewsSection, SettingsPanel
 
 T0 = datetime(2026, 12, 10, 9, 30)
 

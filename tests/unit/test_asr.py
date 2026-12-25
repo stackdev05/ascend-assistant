@@ -7,12 +7,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from interview_assistant.asr import filters, model_manager
-from interview_assistant.asr.model_manager import ModelManager, ModelState
-from interview_assistant.asr.service import TranscriptionService
-from interview_assistant.asr.transcriber import Transcriber, Transcript
-from interview_assistant.audio.vad import Utterance
-from interview_assistant.config.settings import AsrSettings
+from ascend_assistant.asr import filters, model_manager
+from ascend_assistant.asr.model_manager import ModelManager, ModelState
+from ascend_assistant.asr.service import TranscriptionService
+from ascend_assistant.asr.transcriber import Transcriber, Transcript
+from ascend_assistant.audio.vad import Utterance
+from ascend_assistant.config.settings import AsrSettings
 from tests.fakes import FakeModel, FakeSeg, ready_manager
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "question_en.wav"
@@ -134,7 +134,7 @@ def test_transcriber_merges_backlog_per_source():
 
 
 def test_transcriber_backlog_cap_drops_oldest(monkeypatch):
-    from interview_assistant.asr import transcriber as tr
+    from ascend_assistant.asr import transcriber as tr
 
     monkeypatch.setattr(tr, "MAX_BACKLOG", 3)
     w = Transcriber(lambda: None, lambda r: None)
@@ -424,7 +424,7 @@ def test_mic_line_waits_for_overlapping_call_audio_then_is_compared():
 
 
 def test_held_mic_line_is_released_after_timeout(monkeypatch):
-    from interview_assistant.asr import service as service_mod
+    from ascend_assistant.asr import service as service_mod
 
     monkeypatch.setattr(service_mod, "ECHO_HOLD_S", 0.2)
     service = TranscriptionService(AsrSettings(), Path("."), manager=ready_manager())

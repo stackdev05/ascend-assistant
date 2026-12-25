@@ -2,8 +2,8 @@ import ctypes
 
 import pytest
 
-from interview_assistant.core import hotkeys as hk
-from interview_assistant.core.hotkeys import HotkeyError, HotkeyManager, describe, parse
+from ascend_assistant.core import hotkeys as hk
+from ascend_assistant.core.hotkeys import HotkeyError, HotkeyManager, describe, parse
 
 # Rarely used combinations so tests never collide with real shortcuts on this PC.
 FREE = ["Ctrl+Alt+Shift+F13", "Ctrl+Alt+Shift+F14", "Ctrl+Alt+Shift+F15",

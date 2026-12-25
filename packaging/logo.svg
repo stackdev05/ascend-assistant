@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The Ascend logo with a speech bubble badge. Source of the 40-256 px sizes in app.ico.
+       The dark shapes under the swoosh and the bubble are the gaps: Qt has no paint-order. -->
+  <defs>
+    <linearGradient id="a" x1="0.62" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#3fa36a"/><stop offset="0.45" stop-color="#2e8b57"/><stop offset="1" stop-color="#5db84a"/></linearGradient>
+    <linearGradient id="s" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#2e8b57"/><stop offset="0.5" stop-color="#6cc24a"/><stop offset="1" stop-color="#8cd650"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#13291d"/>
+  <g transform="translate(44 83) scale(3.2)">
+    <path d="M47 13 Q56 0 65 13 L110 94 H91 L56 31 L27 94 H8 Z" fill="url(#a)"/>
+    <path d="M12 94 C30 68 62 52 112 36 L102 50 C72 58 48 74 36 94 Z" fill="#13291d" stroke="#13291d" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M12 94 C30 68 62 52 112 36 L102 50 C72 58 48 74 36 94 Z" fill="url(#s)"/>
+    <rect x="114" y="8" width="8" height="8" rx="1.2" fill="#8cd650"/>
+    <rect x="103" y="18" width="7" height="7" rx="1.2" fill="#6cc24a"/>
+    <rect x="115" y="22" width="7" height="7" rx="1.2" fill="#9be05a"/>
+    <rect x="92" y="24" width="6" height="6" rx="1.2" fill="#4fae5c"/>
+    <path d="M80 57 H118 A10 10 0 0 1 128 67 V83 A10 10 0 0 1 118 93 H95 L82 105 V93 H80 A10 10 0 0 1 70 83 V67 A10 10 0 0 1 80 57 Z" fill="#13291d" stroke="#13291d" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M80 57 H118 A10 10 0 0 1 128 67 V83 A10 10 0 0 1 118 93 H95 L82 105 V93 H80 A10 10 0 0 1 70 83 V67 A10 10 0 0 1 80 57 Z" fill="#fafaf7" stroke="#fafaf7" stroke-width="1" stroke-linejoin="round"/>
+    <circle cx="85" cy="75" r="4.6" fill="#1e7d47"/>
+    <circle cx="99" cy="75" r="4.6" fill="#1e7d47"/>
+    <circle cx="113" cy="75" r="4.6" fill="#1e7d47"/>
+  </g>
+</svg>

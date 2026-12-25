@@ -3,7 +3,7 @@ requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "interview-assistant"
+name = "ascend-assistant"
 version = "0.2.0"
 description = "Lightweight local-transcription interview practice assistant for Windows 11"
 readme = "README.md"
@@ -30,13 +30,13 @@ dev = [
 ]
 
 [project.scripts]
-interview-assistant = "interview_assistant.__main__:run"
+ascend-assistant = "ascend_assistant.__main__:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-interview_assistant = ["assets/*", "ui/*.qss"]
+ascend_assistant = ["assets/*", "ui/*.qss"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -51,4 +51,4 @@ src = ["src", "tests"]
 select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["interview_assistant", "tests"]
+known-first-party = ["ascend_assistant", "tests"]

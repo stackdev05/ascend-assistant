@@ -1,4 +1,4 @@
-# Interview Assistant
+# Ascend Assistant
 
 A lightweight Windows 11 desktop app for interview practice. It transcribes your microphone ("You") and the call audio ("Interviewer"), either locally with Faster-Whisper or in the cloud with Deepgram. When you press a hotkey or click Suggest Answer, it streams a suggested answer from the AI provider you choose: DeepSeek, Claude or Gemini.
 
@@ -6,8 +6,8 @@ Audio is never saved, and the transcript lives in memory only. With the **Local*
 
 ## Install
 
-1. Unzip `InterviewAssistant-<version>-win64.zip` to a folder you can write to, such as `%LOCALAPPDATA%\Programs\InterviewAssistant`.
-2. Run `InterviewAssistant.exe`. The build is not code-signed, so Windows SmartScreen may warn on first start: click **More info → Run anyway**.
+1. Unzip `AscendAssistant-<version>-win64.zip` to a folder you can write to, such as `%LOCALAPPDATA%\Programs\AscendAssistant`.
+2. Run `AscendAssistant.exe`. The build is not code-signed, so Windows SmartScreen may warn on first start: click **More info → Run anyway**.
 3. On first start the speech model downloads once (about 480 MB for `small.en`, 145 MB for `base.en`). The status shows the progress.
 4. Open **⚙ Settings → API**, select your AI provider (DeepSeek, Claude or Gemini), paste its API key, click **Test Connection**, then **Set as current**. Keys are stored in Windows Credential Manager, never in a file.
 
@@ -41,10 +41,10 @@ Change them in **Settings → Hotkeys**; a combination another app already uses 
 
 ## Troubleshooting
 
-- **Self-test:** run `InterviewAssistant.exe --self-test --report result.txt`. It checks Qt, Credential Manager, the speech models, both audio streams and the AI clients, then writes `result.txt` (exit code 0 = pass). It never includes your key, transcript or audio.
-- **Logs:** `%LOCALAPPDATA%\InterviewAssistant\logs\app.log` (also linked in Settings → About). Logs contain timings and status changes, never transcript or answer text.
+- **Self-test:** run `AscendAssistant.exe --self-test --report result.txt`. It checks Qt, Credential Manager, the speech models, both audio streams and the AI clients, then writes `result.txt` (exit code 0 = pass). It never includes your key, transcript or audio.
+- **Logs:** `%LOCALAPPDATA%\AscendAssistant\logs\app.log` (also linked in Settings → About). Logs contain timings and status changes, never transcript or answer text.
 - **The mic only records silence:** check that **Settings → Privacy & security → Microphone → Let desktop apps access your microphone** is on.
-- **Settings file:** `%APPDATA%\InterviewAssistant\settings.json`. Delete it to return to defaults (your API keys stay in Credential Manager).
+- **Settings file:** `%APPDATA%\AscendAssistant\settings.json`. Delete it to return to defaults (your API keys stay in Credential Manager).
 
 ## Development setup
 
@@ -55,11 +55,11 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python -m pip install -U pip wheel
 .\.venv\Scripts\python -m pip install -e .[dev]
 .\.venv\Scripts\python scripts\env_check.py
-.\.venv\Scripts\python -m interview_assistant          # run from source
+.\.venv\Scripts\python -m ascend_assistant          # run from source
 .\.venv\Scripts\python -m pytest                       # tests
 ```
 
-`env_check.py` lists your audio devices and records a few seconds from the mic and the call audio. It also downloads the Whisper `small.en` model (cached under `%LOCALAPPDATA%\InterviewAssistant\models`) and measures how fast it runs. To also test the DeepSeek API, set `DEEPSEEK_API_KEY` in your environment first.
+`env_check.py` lists your audio devices and records a few seconds from the mic and the call audio. It also downloads the Whisper `small.en` model (cached under `%LOCALAPPDATA%\AscendAssistant\models`) and measures how fast it runs. To also test the DeepSeek API, set `DEEPSEEK_API_KEY` in your environment first.
 
 ## Build the exe
 
@@ -67,15 +67,15 @@ py -3.12 -m venv .venv
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-This runs PyInstaller with `packaging\interview_assistant.spec`, then runs the new exe with `--self-test`, and zips the folder. It produces:
+This runs PyInstaller with `packaging\ascend_assistant.spec`, then runs the new exe with `--self-test`, and zips the folder. It produces:
 
-- `dist\InterviewAssistant\InterviewAssistant.exe` (one-folder build, about 310 MB)
-- `dist\InterviewAssistant-<version>-win64.zip` (about 125 MB)
+- `dist\AscendAssistant\AscendAssistant.exe` (one-folder build, about 310 MB)
+- `dist\AscendAssistant-<version>-win64.zip` (about 125 MB)
 
 Options:
 
-- `-BundleModel` copies the models already downloaded on this PC into `dist\InterviewAssistant\models`, for an offline build that needs no download on first start. The exe uses that folder whenever it exists.
+- `-BundleModel` copies the models already downloaded on this PC into `dist\AscendAssistant\models`, for an offline build that needs no download on first start. The exe uses that folder whenever it exists.
 - `-NoZip` skips the zip.
 - `-SkipSelfTest` skips the self-test, for example on a build machine without audio devices.
 
-The app icon is generated by `packaging\make_icon.py`.
+The app icon is generated by `packaging\make_icon.py` from `packaging\logo.svg` and `packaging\logo-small.svg` (16–32 px).

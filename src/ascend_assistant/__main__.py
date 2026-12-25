@@ -31,7 +31,7 @@ def _install_excepthooks() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="interview-assistant")
+    ap = argparse.ArgumentParser(prog="ascend-assistant")
     ap.add_argument("--debug", action="store_true", help="verbose logging")
     ap.add_argument("--self-test", action="store_true",
                     help="check that everything needed loads and works, then exit (0 = pass)")
@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     log_file = setup_logging(paths.logs_dir(), debug=args.debug)
     _install_excepthooks()
     log = logging.getLogger("main")
-    log.info("Interview Assistant %s starting (log: %s)", __version__, log_file)
+    log.info("Ascend Assistant %s starting (log: %s)", __version__, log_file)
 
     if args.self_test:
         from . import selftest

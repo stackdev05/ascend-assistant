@@ -5,19 +5,19 @@ from datetime import datetime, timedelta
 import pytest
 from PySide6.QtWidgets import QPushButton, QWidget
 
-from interview_assistant.config import secrets
-from interview_assistant.config import settings as sm
-from interview_assistant.llm.worker import LlmWorker
-from interview_assistant.ui import icons
-from interview_assistant.ui.main_window import MainWindow
-from interview_assistant.ui.settings_panel import (
+from ascend_assistant.config import secrets
+from ascend_assistant.config import settings as sm
+from ascend_assistant.llm.worker import LlmWorker
+from ascend_assistant.ui import icons
+from ascend_assistant.ui.main_window import MainWindow
+from ascend_assistant.ui.settings_panel import (
     DisplaySection,
     HotkeysSection,
     PromptSection,
     SettingsPanel,
 )
-from interview_assistant.ui.widgets.level_meter import LevelMeter, level_fraction
-from interview_assistant.ui.widgets.transcript_view import TranscriptView
+from ascend_assistant.ui.widgets.level_meter import LevelMeter, level_fraction
+from ascend_assistant.ui.widgets.transcript_view import TranscriptView
 from tests.fakes import FakeSdk, api_error, fake_client_factory
 
 T0 = datetime(2026, 12, 10, 7, 49, 15)
@@ -234,7 +234,7 @@ def test_timestamps_can_be_hidden(qtbot):
 
 
 def test_display_setting_hides_timestamps_in_the_app(qtbot, qapp, tmp_path):
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json")
     qtbot.addWidget(app.window)
@@ -336,7 +336,7 @@ def test_action_bar_can_be_hidden(qtbot):
 
 
 def test_font_size_changes_only_the_transcript_and_the_answer(qtbot, qapp):
-    from interview_assistant.ui import theme
+    from ascend_assistant.ui import theme
 
     theme.apply_theme(qapp)
     app_font = qapp.font()
@@ -366,7 +366,7 @@ def test_content_font_survives_a_style_repolish(qtbot, qapp):
     looked smaller than the transcript); both views now put their size back."""
     from PySide6.QtCore import QCoreApplication, QEvent
 
-    from interview_assistant.ui import theme
+    from ascend_assistant.ui import theme
 
     theme.apply_theme(qapp)
     w = MainWindow()
@@ -391,8 +391,8 @@ def test_content_font_survives_a_style_repolish(qtbot, qapp):
 
 
 def test_display_settings_apply_font_and_action_bar_in_the_app(qtbot, qapp, tmp_path):
-    from interview_assistant.app import App
-    from interview_assistant.ui import theme
+    from ascend_assistant.app import App
+    from ascend_assistant.ui import theme
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json")
     qtbot.addWidget(app.window)
@@ -487,7 +487,7 @@ def test_each_mode_keeps_its_own_splitter_position(qtbot):
 
 
 def test_compact_transcript_height_is_saved(qtbot, qapp, tmp_path):
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     s = sm.Settings()
     s.display.compact_mode = True
@@ -506,7 +506,7 @@ def test_compact_transcript_height_is_saved(qtbot, qapp, tmp_path):
 
 # --- API: thinking and temperature -----------------------------------------------------------
 def test_api_page_thinking_and_temperature(qtbot, memory_keyring):
-    from interview_assistant.ui.settings_panel import ApiSection
+    from ascend_assistant.ui.settings_panel import ApiSection
 
     s = sm.Settings()
     s.llm.temperature = 0.4

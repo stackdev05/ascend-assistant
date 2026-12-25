@@ -18,7 +18,7 @@ export PATH="/c/Program Files/Git/cmd:$PATH"
 ROOT=$(git rev-parse --show-toplevel)
 PY="$ROOT/.venv/Scripts/python.exe"
 TAG="v$VERSION"
-NAME="InterviewAssistant-$VERSION-win64.zip"
+NAME="AscendAssistant-$VERSION-win64.zip"
 ZIP="$ROOT/dist/$NAME"
 WORK=$(cygpath -m "$(mktemp -d)")  # C:/... form: curl and python are Windows programs
 trap 'rm -rf "$WORK"' EXIT
@@ -39,7 +39,7 @@ TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | GCM_INTERACTIVE=never git
 api() {
   printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -sS -K - \
     -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
-    -H "User-Agent: interview-assistant-release" "$@"
+    -H "User-Agent: ascend-assistant-release" "$@"
 }
 json() {  # json <file> <python expression over d>
   "$PY" -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); print($2)" "$1"
@@ -52,7 +52,7 @@ code=$(api -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$REPO/re
 import json, sys
 notes, out, tag, sha, digest, version = sys.argv[1:]
 body = open(notes, encoding="utf-8").read().replace("{HASH}", digest)
-json.dump({"tag_name": tag, "target_commitish": sha, "name": f"Interview Assistant {version}",
+json.dump({"tag_name": tag, "target_commitish": sha, "name": f"Ascend Assistant {version}",
            "body": body, "draft": False, "prerelease": False},
           open(out, "w", encoding="utf-8"), ensure_ascii=False)
 EOF

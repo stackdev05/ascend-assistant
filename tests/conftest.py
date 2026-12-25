@@ -47,7 +47,7 @@ def memory_keyring(isolated_env) -> MemoryKeyring:
 def no_save_prompt(monkeypatch):
     """Closing or clearing an App with a transcript asks "Save this interview?" in a modal
     box. Tests answer "Don't Save" unless they replace this themselves."""
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     answers: list[tuple[str, int]] = []
 

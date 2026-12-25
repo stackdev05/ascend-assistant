@@ -37,7 +37,7 @@ NOTICE_S = 6.0  # how long "microphone switched to …" stays next to the status
 HOTKEY_NOTICE_S = 20.0
 SLEEP_GAP_S = 15.0  # the 1 s health tick was silent this long (wall clock) = PC slept
 SUMMARY_TIMEOUT_S = 60.0  # then the interview is saved without a summary
-SAVE_FOLDER_NAME = "Interview Assistant"  # under Documents
+SAVE_FOLDER_NAME = "Ascend Assistant"  # under Documents
 
 
 def _signature(segments: list[Segment]) -> tuple:

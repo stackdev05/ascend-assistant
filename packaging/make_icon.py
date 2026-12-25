@@ -1,6 +1,7 @@
-"""Draw the app icon (a speech bubble) and write src/interview_assistant/assets/app.ico.
+"""Render the app icon and write src/ascend_assistant/assets/app.ico.
 
-Run once after changing the design: python packaging/make_icon.py
+The design is in logo.svg, and in logo-small.svg for the sizes too small to show its detail.
+Run once after changing either: python packaging/make_icon.py
 The .ico holds PNG images at the usual Windows sizes (Vista+ ICO format).
 """
 
@@ -10,36 +11,26 @@ import struct
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+from PySide6.QtGui import QGuiApplication, QImage, QPainter
+from PySide6.QtSvg import QSvgRenderer
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-OUT = Path(__file__).resolve().parents[1] / "src" / "interview_assistant" / "assets" / "app.ico"
+SMALL_MAX = 32  # up to this size, logo-small.svg is used
+HERE = Path(__file__).resolve().parent
+OUT = HERE.parent / "src" / "ascend_assistant" / "assets" / "app.ico"
 
 
 def draw(size: int) -> QImage:
+    source = HERE / ("logo-small.svg" if size <= SMALL_MAX else "logo.svg")
+    svg = QSvgRenderer(str(source))
+    if not svg.isValid():
+        raise SystemExit(f"cannot read {source}")
     img = QImage(size, size, QImage.Format.Format_ARGB32)
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    s = size / 256
-    # bubble
-    body = QRectF(16 * s, 28 * s, 224 * s, 164 * s)
-    path = QPainterPath()
-    path.addRoundedRect(body, 48 * s, 48 * s)
-    tail = QPainterPath()
-    tail.moveTo(QPointF(64 * s, 180 * s))
-    tail.lineTo(QPointF(52 * s, 236 * s))
-    tail.lineTo(QPointF(118 * s, 186 * s))
-    tail.closeSubpath()
-    path = path.united(tail)
-    p.fillPath(path, QColor("#4f8cff"))
-    # three "typing" dots
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#ffffff"))
-    r = max(1.2, 17 * s)
-    for x in (78, 128, 178):
-        p.drawEllipse(QPointF(x * s, 110 * s), r, r)
+    svg.render(p)
     p.end()
     return img
 

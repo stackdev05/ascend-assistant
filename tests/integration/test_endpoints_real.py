@@ -2,7 +2,7 @@
 
 import threading
 
-from interview_assistant.audio.endpoints import CoreAudioProbe
+from ascend_assistant.audio.endpoints import CoreAudioProbe
 
 
 def test_probe_reads_default_and_active_endpoints():

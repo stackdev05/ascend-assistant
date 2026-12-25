@@ -9,7 +9,7 @@ from ctypes import wintypes
 
 import pytest
 
-from interview_assistant.core.hotkeys import HotkeyManager
+from ascend_assistant.core.hotkeys import HotkeyManager
 
 KEYEVENTF_KEYUP = 0x2
 VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "f20": 0x83}

@@ -12,15 +12,15 @@ import httpx2 as httpx
 import numpy as np
 import pytest
 
-from interview_assistant.asr import deepgram as dg
-from interview_assistant.asr.model_manager import ModelState, ModelStatus
-from interview_assistant.asr.service import TranscriptionService, TranscriptionStatus
-from interview_assistant.audio.vad import Utterance
-from interview_assistant.config import secrets
-from interview_assistant.config import settings as sm
-from interview_assistant.core.health import Status, evaluate
-from interview_assistant.core.logging_setup import redact
-from interview_assistant.ui.settings_panel import SettingsPanel, TranscriptionSection
+from ascend_assistant.asr import deepgram as dg
+from ascend_assistant.asr.model_manager import ModelState, ModelStatus
+from ascend_assistant.asr.service import TranscriptionService, TranscriptionStatus
+from ascend_assistant.audio.vad import Utterance
+from ascend_assistant.config import secrets
+from ascend_assistant.config import settings as sm
+from ascend_assistant.core.health import Status, evaluate
+from ascend_assistant.core.logging_setup import redact
+from ascend_assistant.ui.settings_panel import SettingsPanel, TranscriptionSection
 from tests.fakes import ready_manager
 from tests.unit.test_health import healthy
 
@@ -521,7 +521,7 @@ def test_panel_marks_the_page_while_deepgram_has_no_key(qtbot, memory_keyring):
 
 def test_saving_deepgram_in_settings_switches_the_running_app(qtbot, qapp, tmp_path,
                                                               memory_keyring):
-    from interview_assistant.app import App
+    from ascend_assistant.app import App
 
     created = []
 

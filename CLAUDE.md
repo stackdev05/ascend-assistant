@@ -1,4 +1,4 @@
-# Interview Assistant: notes for coding agents
+# Ascend Assistant: notes for coding agents
 
 A Windows desktop app (Python 3.12, PySide6). It captures the microphone and the call audio
 (WASAPI loopback) and transcribes both, either locally with Faster-Whisper (the default) or
@@ -14,7 +14,7 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
 | What | Command |
 |---|---|
 | Setup | README → *Development setup* (`.venv`, `pip install -e .[dev]`) |
-| Run from source | `.venv\Scripts\python -m interview_assistant` (add `--debug` for verbose logs) |
+| Run from source | `.venv\Scripts\python -m ascend_assistant` (add `--debug` for verbose logs) |
 | Lint (must be clean) | `.venv\Scripts\ruff check src tests packaging` (line length 100) |
 | Tests | `.venv\Scripts\python -m pytest -q` (about 300 tests, under a minute) |
 | Build the exe | `powershell -ExecutionPolicy Bypass -File packaging\build.ps1` (must end with `RESULT: PASS`) |
@@ -25,7 +25,7 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
 - **Integration tests:** `tests/integration` use real devices and downloaded models. They skip
   when those are missing.
 
-## Layout (`src/interview_assistant`)
+## Layout (`src/ascend_assistant`)
 
 - `app.py`: the composition root. It owns the settings and wires the UI to the services.
   `selftest.py` backs `--self-test`.
@@ -84,8 +84,8 @@ Run these in PowerShell from the repo root. `git` may not be on PATH; it lives a
   - `interview_viewer.py`, `widgets/`.
 
 Data lives in two places:
-- `%APPDATA%\InterviewAssistant\settings.json`
-- `%LOCALAPPDATA%\InterviewAssistant\`: `models\`, `logs\`, `usage.json`, `interviews.json`
+- `%APPDATA%\AscendAssistant\settings.json`
+- `%LOCALAPPDATA%\AscendAssistant\`: `models\`, `logs\`, `usage.json`, `interviews.json`
 
 ## Rules
 
@@ -95,7 +95,7 @@ Data lives in two places:
 - Audio leaves the PC only while Deepgram is the current transcription engine. Then each
   utterance is sent to Deepgram over HTTPS. Local stays the default, and the UI states this
   wherever Deepgram is chosen.
-- API keys live only in Windows Credential Manager (keyring service `InterviewAssistant`,
+- API keys live only in Windows Credential Manager (keyring service `AscendAssistant`,
   through `config/secrets.py`): users `deepseek_api_key`, `anthropic_api_key` (Claude),
   `gemini_api_key` and `deepgram_api_key`. They never go in settings, logs, tests, fixtures,
   docs or commits. The log redaction covers `sk-…` (DeepSeek and Claude), `AIza…` (Gemini),
@@ -185,7 +185,7 @@ Don't stop processes you didn't start. The developer's own copy of the app may b
 
 ## Git and versions
 
-- **Branch and remote:** `master`, pushed to GitHub (`origin`). Commit and push only when
+- **Branch and remote:** `main`, pushed to GitHub (`origin`). Commit and push only when
   asked.
 - **Version:** the number lives in two places that must match: `pyproject.toml` and
-  `src/interview_assistant/__init__.py`.
+  `src/ascend_assistant/__init__.py`.

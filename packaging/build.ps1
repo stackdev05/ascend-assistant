@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-  Build dist\InterviewAssistant\InterviewAssistant.exe, self-test it, and zip it.
+  Build dist\AscendAssistant\AscendAssistant.exe, self-test it, and zip it.
 
 .PARAMETER BundleModel
-  Also copy the Whisper models already downloaded on this PC into dist\InterviewAssistant\models
+  Also copy the Whisper models already downloaded on this PC into dist\AscendAssistant\models
   (offline build: no download on first start). Run the app once first so they are cached.
 
 .PARAMETER NoZip
-  Skip creating dist\InterviewAssistant-<version>-win64.zip.
+  Skip creating dist\AscendAssistant-<version>-win64.zip.
 
 .PARAMETER SkipSelfTest
   Skip running the built exe with --self-test (e.g. on a build machine without audio devices).
@@ -23,20 +23,20 @@ Set-Location $Root
 $Py = Join-Path $Root ".venv\Scripts\python.exe"
 if (-not (Test-Path $Py)) { throw "No .venv found. Create it first (see README: Development setup)." }
 
-$Version = & $Py -c "import sys; sys.path.insert(0, 'src'); import interview_assistant as m; print(m.__version__)"
-Write-Host "== Building Interview Assistant $Version" -ForegroundColor Cyan
+$Version = & $Py -c "import sys; sys.path.insert(0, 'src'); import ascend_assistant as m; print(m.__version__)"
+Write-Host "== Building Ascend Assistant $Version" -ForegroundColor Cyan
 $started = Get-Date
 
-& $Py -m PyInstaller packaging\interview_assistant.spec --noconfirm --clean `
+& $Py -m PyInstaller packaging\ascend_assistant.spec --noconfirm --clean `
     --distpath dist --workpath build\pyinstaller --log-level WARN
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit $LASTEXITCODE)" }
 
-$App = Join-Path $Root "dist\InterviewAssistant"
-$Exe = Join-Path $App "InterviewAssistant.exe"
+$App = Join-Path $Root "dist\AscendAssistant"
+$Exe = Join-Path $App "AscendAssistant.exe"
 if (-not (Test-Path $Exe)) { throw "Build produced no $Exe" }
 
 if ($BundleModel) {
-    $cache = Join-Path $env:LOCALAPPDATA "InterviewAssistant\models"
+    $cache = Join-Path $env:LOCALAPPDATA "AscendAssistant\models"
     $models = Get-ChildItem $cache -Directory -Filter "models--Systran--faster-whisper-*" -ErrorAction SilentlyContinue
     if (-not $models) { throw "No downloaded models in $cache. Start the app once so it downloads one." }
     $dest = Join-Path $App "models"
@@ -49,20 +49,20 @@ if ($BundleModel) {
 
 if (-not $SkipSelfTest) {
     Write-Host "== Self-test" -ForegroundColor Cyan
-    $report = Join-Path $env:TEMP "InterviewAssistant-selftest.txt"
+    $report = Join-Path $env:TEMP "AscendAssistant-selftest.txt"
     Remove-Item $report -ErrorAction SilentlyContinue
     $p = Start-Process -FilePath $Exe -ArgumentList "--self-test", "--report", "`"$report`"" -Wait -PassThru
     if (Test-Path $report) { Get-Content $report -Encoding UTF8 | ForEach-Object { Write-Host "   $_" } }
-    if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode)). Details: %LOCALAPPDATA%\InterviewAssistant\logs\app.log" }
+    if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode)). Details: %LOCALAPPDATA%\AscendAssistant\logs\app.log" }
 }
 
 $sizeMB = [math]::Round(((Get-ChildItem $App -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB)
 Write-Host "== $Exe ($sizeMB MB folder)" -ForegroundColor Green
 
 if (-not $NoZip) {
-    $zip = Join-Path $Root "dist\InterviewAssistant-$Version-win64.zip"
+    $zip = Join-Path $Root "dist\AscendAssistant-$Version-win64.zip"
     Remove-Item $zip -ErrorAction SilentlyContinue
-    & tar.exe -a -c -f $zip -C (Join-Path $Root "dist") InterviewAssistant
+    & tar.exe -a -c -f $zip -C (Join-Path $Root "dist") AscendAssistant
     if ($LASTEXITCODE -ne 0) { throw "Zip failed (exit $LASTEXITCODE)" }
     Write-Host "== $zip ($([math]::Round((Get-Item $zip).Length / 1MB)) MB)" -ForegroundColor Green
 }

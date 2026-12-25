@@ -6,17 +6,17 @@ import httpx2
 import openai
 import pytest
 
-from interview_assistant.core.transcript import Segment
-from interview_assistant.llm.context import build_messages, format_transcript, merge_turns
-from interview_assistant.llm.deepseek import (
+from ascend_assistant.core.transcript import Segment
+from ascend_assistant.llm.context import build_messages, format_transcript, merge_turns
+from ascend_assistant.llm.deepseek import (
     THINKING_TOKENS,
     DeepSeekClient,
     ErrorKind,
     LlmError,
     map_error,
 )
-from interview_assistant.llm.providers import Endpoint
-from interview_assistant.llm.worker import AnswerRequest, LlmWorker
+from ascend_assistant.llm.providers import Endpoint
+from ascend_assistant.llm.worker import AnswerRequest, LlmWorker
 from tests.fakes import FakeSdk, api_error, chunk, fake_client_factory
 
 NOW = datetime(2026, 12, 10, 10, 30, 0)

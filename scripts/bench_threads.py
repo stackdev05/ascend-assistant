@@ -17,7 +17,7 @@ from faster_whisper import WhisperModel
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS_DIR = (
-    Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "InterviewAssistant" / "models"
+    Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AscendAssistant" / "models"
 )
 
 

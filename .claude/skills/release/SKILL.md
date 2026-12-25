@@ -1,6 +1,6 @@
 ---
 name: release
-description: Publish a new version of Interview Assistant: bump the version, run lint and tests, build and self-test the exe, commit and push, then create the GitHub release with the zip. Use when the developer asks to release, publish or ship a version, or to upload the exe to GitHub.
+description: Publish a new version of Ascend Assistant: bump the version, run lint and tests, build and self-test the exe, commit and push, then create the GitHub release with the zip. Use when the developer asks to release, publish or ship a version, or to upload the exe to GitHub.
 ---
 
 # Release a version
@@ -19,7 +19,7 @@ notes with the developer, unless they already gave them.
   - major: breaking changes to settings or data.
 - Set the number in **both** places, which must match:
   - `pyproject.toml` → `version = "X.Y.Z"`
-  - `src/interview_assistant/__init__.py` → `__version__ = "X.Y.Z"`
+  - `src/ascend_assistant/__init__.py` → `__version__ = "X.Y.Z"`
 
 ## 2. Check
 
@@ -34,7 +34,7 @@ counts is the final `N passed` with nothing failed.
 ## 3. Build and self-test
 
 First check that no copy of the exe is running from `dist\`:
-`Get-Process InterviewAssistant -ErrorAction SilentlyContinue`. If one is, ask the developer
+`Get-Process AscendAssistant -ErrorAction SilentlyContinue`. If one is, ask the developer
 to close it. Never stop it yourself. Then:
 
 ```powershell
@@ -42,10 +42,10 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
 - **Pass condition:** the build must print `RESULT: PASS` and write
-  `dist\InterviewAssistant-X.Y.Z-win64.zip`.
+  `dist\AscendAssistant-X.Y.Z-win64.zip`.
 - **Harmless warnings:** "being used by another process … Retrying" warnings from PyInstaller
   are antivirus scanning the new exe. They don't matter if the build then finishes.
-- **Contents check:** list the zip. It should contain only `InterviewAssistant/` (the exe and
+- **Contents check:** list the zip. It should contain only `AscendAssistant/` (the exe and
   `_internal/`). It must not contain `settings.json`, logs, `usage.json`, `interviews.json`
   or models, unless this is an offline build with `-BundleModel`.
 

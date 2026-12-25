@@ -1,7 +1,7 @@
 """Per-user data locations.
 
-Roaming  (%APPDATA%\\InterviewAssistant):       settings.json (small, user preferences)
-Local    (%LOCALAPPDATA%\\InterviewAssistant):  models/ (Whisper cache), logs/, usage.json
+Roaming  (%APPDATA%\\AscendAssistant):       settings.json (small, user preferences)
+Local    (%LOCALAPPDATA%\\AscendAssistant):  models/ (Whisper cache), logs/, usage.json
 
 An offline build (packaging/build.ps1 -BundleModel) ships a models/ folder next to the exe;
 when present it is used instead of the per-user cache.

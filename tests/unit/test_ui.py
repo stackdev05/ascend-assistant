@@ -3,12 +3,12 @@ from datetime import datetime
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 
-from interview_assistant.app import App
-from interview_assistant.config import secrets
-from interview_assistant.config import settings as sm
-from interview_assistant.core.health import Status
-from interview_assistant.ui.main_window import MainWindow
-from interview_assistant.ui.settings_panel import (
+from ascend_assistant.app import App
+from ascend_assistant.config import secrets
+from ascend_assistant.config import settings as sm
+from ascend_assistant.core.health import Status
+from ascend_assistant.ui.main_window import MainWindow
+from ascend_assistant.ui.settings_panel import (
     DisplaySection,
     PromptSection,
     SettingsPanel,
@@ -190,8 +190,8 @@ def test_settings_panel_saves_prompt(qtbot, qapp, tmp_path):
 
 
 def test_audio_section_selects_device_and_restarts_capture(qtbot, qapp, tmp_path):
-    from interview_assistant.audio.capture import AudioCapture, SourceState
-    from interview_assistant.ui.settings_panel import AudioSection
+    from ascend_assistant.audio.capture import AudioCapture, SourceState
+    from ascend_assistant.ui.settings_panel import AudioSection
     from tests.fakes import World
 
     world = World()
@@ -221,7 +221,7 @@ def test_audio_section_selects_device_and_restarts_capture(qtbot, qapp, tmp_path
 
 
 def test_saved_device_not_connected_is_kept_in_list(qtbot):
-    from interview_assistant.ui.settings_panel import AudioSection
+    from ascend_assistant.ui.settings_panel import AudioSection
 
     s = sm.Settings()
     s.audio.mic_device = "Old USB Mic"
@@ -247,14 +247,14 @@ def test_settings_panel_cancel_does_not_change(qtbot, qapp, tmp_path):
 def _service(model=None):
     from pathlib import Path
 
-    from interview_assistant.asr.service import TranscriptionService
+    from ascend_assistant.asr.service import TranscriptionService
     from tests.fakes import ready_manager
 
     return TranscriptionService(sm.Settings().asr, Path("."), manager=ready_manager(model))
 
 
 def test_transcript_lines_reach_window_and_store(qtbot, qapp, tmp_path):
-    from interview_assistant.asr.transcriber import Transcript
+    from ascend_assistant.asr.transcriber import Transcript
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json", transcription=_service())
     qtbot.addWidget(app.window)
@@ -272,7 +272,7 @@ def test_transcript_lines_reach_window_and_store(qtbot, qapp, tmp_path):
 
 def test_status_is_listening_only_when_everything_is_ready(qtbot, qapp, tmp_path,
                                                            memory_keyring):
-    from interview_assistant.audio.capture import AudioCapture
+    from ascend_assistant.audio.capture import AudioCapture
     from tests.fakes import World
 
     secrets.set_api_key("sk-fake0000test1111beef")
@@ -299,7 +299,7 @@ def test_status_is_listening_only_when_everything_is_ready(qtbot, qapp, tmp_path
 
 
 def test_model_download_progress_shows_in_status(qtbot, qapp, tmp_path, memory_keyring):
-    from interview_assistant.asr.model_manager import ModelState, ModelStatus
+    from ascend_assistant.asr.model_manager import ModelState, ModelStatus
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json", transcription=_service())
     qtbot.addWidget(app.window)
@@ -314,8 +314,8 @@ def test_model_download_progress_shows_in_status(qtbot, qapp, tmp_path, memory_k
 
 
 def test_transcription_section_switches_model(qtbot, qapp, tmp_path):
-    from interview_assistant.asr.model_manager import ModelState
-    from interview_assistant.ui.settings_panel import TranscriptionSection
+    from ascend_assistant.asr.model_manager import ModelState
+    from ascend_assistant.ui.settings_panel import TranscriptionSection
 
     path = tmp_path / "s.json"
     service = _service()
@@ -343,10 +343,10 @@ def test_transcription_section_switches_model(qtbot, qapp, tmp_path):
 def test_stalled_mic_turns_red_then_recovers_and_switch_is_announced(qtbot, qapp, tmp_path,
                                                                       memory_keyring,
                                                                       monkeypatch):
-    from interview_assistant.audio import capture as cap_mod
-    from interview_assistant.audio.capture import AudioCapture
-    from interview_assistant.audio.endpoints import EndpointSnapshot
-    from interview_assistant.core import health
+    from ascend_assistant.audio import capture as cap_mod
+    from ascend_assistant.audio.capture import AudioCapture
+    from ascend_assistant.audio.endpoints import EndpointSnapshot
+    from ascend_assistant.core import health
     from tests.fakes import FakeProbe, World
 
     monkeypatch.setattr(health, "FRAME_MAX_AGE_S", 0.3)
@@ -398,8 +398,8 @@ def test_dead_asr_worker_is_restarted(qtbot, qapp, tmp_path):
 
 # --- phase 5: suggested answers -----------------------------------------------------------------
 def _llm_app(qapp, tmp_path, sdk, with_transcript=True):
-    from interview_assistant.asr.transcriber import Transcript
-    from interview_assistant.llm.worker import LlmWorker
+    from ascend_assistant.asr.transcriber import Transcript
+    from ascend_assistant.llm.worker import LlmWorker
     from tests.fakes import fake_client_factory
 
     app = App(qapp, sm.Settings(), tmp_path / "s.json", transcription=_service(),
@@ -502,8 +502,8 @@ def test_clear_cancels_streaming(qtbot, qapp, tmp_path, memory_keyring):
 
 
 def test_api_section_saves_key_and_tests_connection(qtbot, qapp, tmp_path, memory_keyring):
-    from interview_assistant.llm.worker import LlmWorker
-    from interview_assistant.ui.settings_panel import ApiSection
+    from ascend_assistant.llm.worker import LlmWorker
+    from ascend_assistant.ui.settings_panel import ApiSection
     from tests.fakes import FakeSdk, fake_client_factory
 
     secrets.set_api_key("sk-fake0000test1111beef")
@@ -538,8 +538,8 @@ def test_api_section_saves_key_and_tests_connection(qtbot, qapp, tmp_path, memor
 
 
 def test_api_section_test_failure(qtbot, memory_keyring):
-    from interview_assistant.llm.worker import LlmWorker
-    from interview_assistant.ui.settings_panel import ApiSection
+    from ascend_assistant.llm.worker import LlmWorker
+    from ascend_assistant.ui.settings_panel import ApiSection
     from tests.fakes import FakeSdk, api_error, fake_client_factory
 
     sec = ApiSection(LlmWorker(fake_client_factory(FakeSdk(list_error=api_error(401)))))
@@ -591,7 +591,7 @@ def test_hotkeys_drive_the_app(qtbot, qapp, tmp_path, memory_keyring):
 
 
 def test_hotkey_taken_by_another_app_is_announced(qtbot, qapp, tmp_path, memory_keyring):
-    from interview_assistant.core.hotkeys import HotkeyManager
+    from ascend_assistant.core.hotkeys import HotkeyManager
 
     other = HotkeyManager()
     other.apply({"suggest": HK["suggest"]})
@@ -613,8 +613,8 @@ def test_hotkey_taken_by_another_app_is_announced(qtbot, qapp, tmp_path, memory_
 def test_hotkeys_section_validates_and_saves(qtbot, qapp, tmp_path):
     from PySide6.QtGui import QKeySequence
 
-    from interview_assistant.core.hotkeys import HotkeyManager
-    from interview_assistant.ui.settings_panel import HotkeysSection
+    from ascend_assistant.core.hotkeys import HotkeyManager
+    from ascend_assistant.ui.settings_panel import HotkeysSection
 
     other = HotkeyManager()
     other.apply({"suggest": "Ctrl+Alt+Shift+F18"})

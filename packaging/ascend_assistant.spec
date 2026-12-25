@@ -1,4 +1,4 @@
-# PyInstaller spec: one-folder, windowed build -> dist/InterviewAssistant/InterviewAssistant.exe
+# PyInstaller spec: one-folder, windowed build -> dist/AscendAssistant/AscendAssistant.exe
 # Build with packaging/build.ps1 (it also self-tests and zips the result).
 # One-folder, not one-file: one-file would unpack ~300 MB to %TEMP% on every start.
 from pathlib import Path
@@ -7,12 +7,12 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 ROOT = Path(SPECPATH).parent
 SRC = ROOT / "src"
-PKG = SRC / "interview_assistant"
+PKG = SRC / "ascend_assistant"
 
 datas = [
-    (str(PKG / "ui" / "theme.qss"), "interview_assistant/ui"),
-    (str(PKG / "assets" / "app.ico"), "interview_assistant/assets"),
-    (str(PKG / "assets" / "icons"), "interview_assistant/assets/icons"),  # Lucide (ISC)
+    (str(PKG / "ui" / "theme.qss"), "ascend_assistant/ui"),
+    (str(PKG / "assets" / "app.ico"), "ascend_assistant/assets"),
+    (str(PKG / "assets" / "icons"), "ascend_assistant/assets/icons"),  # Lucide (ISC)
 ]
 datas += collect_data_files("faster_whisper")  # assets/silero_vad_v6.onnx (the VAD model)
 binaries = collect_dynamic_libs("ctranslate2")  # ctranslate2.dll, libiomp5md.dll, ...
@@ -43,9 +43,9 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="InterviewAssistant",
+    name="AscendAssistant",
     icon=str(PKG / "assets" / "app.ico"),
     console=False,
     upx=False,  # UPX-packed DLLs trip antivirus scanners and slow down start-up
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="InterviewAssistant", upx=False)
+coll = COLLECT(exe, a.binaries, a.datas, name="AscendAssistant", upx=False)
